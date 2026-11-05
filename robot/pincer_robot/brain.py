@@ -225,13 +225,19 @@ class AnthropicBrain:
         self._client = client
 
     def reply(self, user_text: str, context: Mapping[str, Any]) -> str:
-        user_text = redact_secrets(clean_text(user_text))
+        user_text = redact_secrets(clean_text(user_text, 8000))
+        # a "long" context is the morning paper: room for 260 spoken words, not a chat line
+        long = bool(context.get("long"))
         try:
             resp = self._client.messages.create(
                 model=self.model,
-                max_tokens=self.max_tokens,
+                max_tokens=max(self.max_tokens, 1200) if long else self.max_tokens,
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": f"{format_context(context)}\n\n{user_text}"}],
+                # the robot speaks what comes back: no thinking before the answer (the Claude 5
+                # models spend a short budget on it and say nothing); "between_tools" is the
+                # API's name for off when no tools are in play
+                thinking={"type": "between_tools"},
             )
         except Exception as exc:
             raise BrainError(f"anthropic request failed: {exc}") from exc
@@ -240,7 +246,7 @@ class AnthropicBrain:
         text = " ".join(
             getattr(b, "text", "") for b in getattr(resp, "content", []) if _is_text_block(b)
         )
-        return guard_reply(text, context)
+        return guard_reply(text, context, max_chars=2600 if long else 400)
 
 
 def _is_text_block(block: Any) -> bool:
