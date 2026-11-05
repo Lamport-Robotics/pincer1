@@ -81,9 +81,13 @@ class EspeakSpeaker:
         await proc.wait()
 
 
-def elevenlabs_voice_settings(urgency: float = 0.0) -> dict[str, float] | None:
-    """Lower stability = more expressive/insistent delivery. None = the voice's defaults."""
+def elevenlabs_voice_settings(urgency: float = 0.0, model_id: str = "") -> dict[str, float] | None:
+    """Lower stability = more expressive/insistent delivery. None = the voice's defaults.
+    ``eleven_v3`` only knows three stabilities (0 creative, 0.5 natural, 1 robust): natural for
+    everyday speech, creative once a line is urgent."""
     u = clamp_urgency(urgency)
+    if model_id.startswith("eleven_v3"):
+        return {"stability": 0.0 if u >= 0.5 else 0.5, "similarity_boost": 0.8, "use_speaker_boost": True}
     if u <= 0:
         return None
     return {
@@ -117,7 +121,7 @@ class ElevenLabsSpeaker:
         import sounddevice as sd  # type: ignore[import-not-found]
 
         kwargs: dict[str, Any] = {}
-        vs = elevenlabs_voice_settings(urgency)
+        vs = elevenlabs_voice_settings(urgency, self.model_id)
         if vs is not None:
             try:
                 from elevenlabs import VoiceSettings  # type: ignore[import-not-found]
