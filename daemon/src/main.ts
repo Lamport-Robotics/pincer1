@@ -168,7 +168,7 @@ async function main() {
     ? new Agent({ budgetLamports: BigInt(Math.round(cfg.AGENT_BUDGET_SOL * 1e9)), maxPerTradeLamports: BigInt(Math.round(cfg.AGENT_MAX_PER_TRADE_SOL * 1e9)), maxOpen: cfg.AGENT_MAX_OPEN, stopLossPct: cfg.AGENT_STOP_LOSS_PCT, takeProfitPct: cfg.AGENT_TAKE_PROFIT_PCT, quietHours: cfg.AGENT_QUIET_HOURS, signalsUrl: cfg.SIGNALS_URL }, signer, controller, robot, conn, owner)
     : null;
   agent?.start();
-  const briefing = new Briefing({ robot, settings: () => settings.get(), conn, getOwner: owner, agentReport: () => agent?.lastReport()?.items ?? null, offlinePending: () => offline.pending().length, inheritance: () => inheritance.status().then((s) => s as any).catch(() => null) });
+  const briefing = new Briefing({ robot, settings: () => settings.get(), conn, getOwner: owner, agentReport: () => agent?.lastReport()?.items ?? null, offlinePending: () => offline.pending().length, inheritance: () => inheritance.status().then((s) => s as any).catch(() => null), dataDir: cfg.DATA_DIR, xBearer: cfg.X_BEARER_TOKEN });
   briefing.start();
 
   // machine identity on peaq: off unless configured; the owner still has to enable it with a long touch (POST /identity/activate)

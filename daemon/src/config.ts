@@ -20,6 +20,8 @@ const Env = z.object({
   ADDRESS_BOOK: z.string().default(""),
   ORIGIN_ALLOWLIST: z.string().default("https://pump.fun,https://jup.ag"),
   DATA_DIR: z.string().default(`${process.env.HOME ?? "."}/.pincer1`),
+  /** X API v2 bearer for the morning briefing's X section; unset = no X section. */
+  X_BEARER_TOKEN: z.string().optional(),
   AGENT_ENABLED: strictBool.default(false),
   AGENT_BUDGET_SOL: z.coerce.number().default(1),
   AGENT_MAX_PER_TRADE_SOL: z.coerce.number().default(0.2),

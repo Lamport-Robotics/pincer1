@@ -133,7 +133,7 @@ def clean_text(text: str, max_chars: int = 4000) -> str:
     return out
 
 
-def clean_speech(text: str, max_chars: int = 1200) -> str:
+def clean_speech(text: str, max_chars: int = 2600) -> str:
     """What may reach the speaker: cleaned, secrets redacted, on one line."""
     return " ".join(redact_secrets(clean_text(text, max_chars)).split())
 

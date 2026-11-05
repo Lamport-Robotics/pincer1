@@ -55,9 +55,11 @@ export const SettingsSchema = z.object({
     coins: z.array(z.string().min(1)).max(12).default(["bitcoin", "ethereum", "solana"]),
     topics: z.array(z.string().min(1)).max(24).default([]),
     feeds: z.array(z.string().url()).max(12).default(["https://www.coindesk.com/arc/outboundfeeds/rss/", "https://cointelegraph.com/rss", "https://www.theblock.co/rss.xml", "https://decrypt.co/feed"]),
-    maxHeadlines: z.number().int().min(1).max(12).default(5),
+    maxHeadlines: z.number().int().min(1).max(12).default(6),
     portfolio: z.boolean().default(true),
     requirePresence: z.boolean().default(true),
+    /** X accounts (no @) whose last day of posts make the X section; needs X_BEARER_TOKEN in the daemon env. */
+    xAccounts: z.array(z.string().min(1).max(32)).max(24).default(["solana", "aeyakovenko", "jup_ag", "pumpdotfun", "heliuslabs", "phantom", "RaydiumProtocol", "0xMert_", "lookonchain", "whale_alert"]),
   }).prefault({}),
 });
 export type Settings = z.infer<typeof SettingsSchema>;

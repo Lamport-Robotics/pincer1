@@ -100,3 +100,46 @@ describe("morning briefing", () => {
     expect(store.get().briefing.time).toBe("07:30"); // untouched fields survive a partial patch
   });
 });
+
+describe("the standing newspaper", () => {
+  const facts = (over: Record<string, unknown> = {}) => ({ date: "Fri Nov 06 2026", quotes: [], headlines: [], mode: "online" as const, notes: [], ...over });
+
+  it("reads the whole wallet against yesterday and names the mover", () => {
+    const { b } = harness();
+    const lines = b.compose(facts({ portfolio: { sol: 12, usd: 1080, totalUsd: 15230.4, changeDayPct: -3.21, changeWeekPct: 8.8, holdings: [
+      { symbol: "SOL", mint: "So1", amount: 12, usd: 1080, change24h: -6.6 }, { symbol: "LAMPORT", mint: "D4C", amount: 1e6, usd: 53.1, change24h: 858 }, { symbol: "USDC", mint: "EPj", amount: 14000, usd: 14000, change24h: 0 }, { symbol: "DUST", mint: "x", amount: 1, usd: 0.2, change24h: 40 },
+    ] } }));
+    expect(lines).toContain("Your wallet is worth $15,230, down 3.2 percent since yesterday, up 8.8 percent on the week.");
+    expect(lines).toContain("Holdings: USDC $14,000 (up 0.0 percent), SOL $1,080 (down 6.6 percent), LAMPORT $53.10 (up 858.0 percent).");
+    expect(lines).toContain("Biggest mover in your wallet: LAMPORT, up 858.0 percent."); // the dust mover is ignored
+  });
+
+  it("says how the market feels and what X said", () => {
+    const { b } = harness();
+    const lines = b.compose(facts({ market: { capChange24h: -2.14, fearGreed: { value: 50, label: "neutral", yesterday: 34 } }, social: [{ author: "solana", text: "Firedancer is live on mainnet.", likes: 4000, at: 0 }] }));
+    expect(lines).toContain("The whole market is down 2.1 percent over 24 hours.");
+    expect(lines).toContain("Fear and greed is at 50, neutral, up from 34 yesterday.");
+    expect(lines.indexOf("On X:")).toBeGreaterThan(0);
+    expect(lines).toContain("solana: Firedancer is live on mainnet.");
+  });
+
+  it("remembers one total a day and answers with yesterday and last week", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pincer-hist-"));
+    const day = (d: number) => new Date(2026, 10, d, 8, 0);
+    const mk = (d: number) => { const { store, robot } = harness(); return new Briefing({ robot, settings: () => store.get(), fetchImpl, now: () => day(d), dataDir: dir }); };
+    expect(mk(1).remember(1000)).toEqual({});
+    expect(mk(2).remember(1100)).toMatchObject({ yesterdayUsd: 1000, changeDayPct: 10 });
+    const r = mk(8).remember(1210);
+    expect(r.yesterdayUsd).toBe(1100); // the most recent day on record
+    expect(r.weekUsd).toBe(1000);
+    expect(r.changeWeekPct).toBeCloseTo(21, 5);
+  });
+
+  it("skips the X section without a bearer and reports no credits with one", async () => {
+    const { store, robot } = harness();
+    const none = new Briefing({ robot, settings: () => store.get(), fetchImpl, now: () => NOW });
+    expect(await none.social(["solana"], 5)).toEqual({ posts: [], notes: [] });
+    const broke = new Briefing({ robot, settings: () => store.get(), now: () => NOW, xBearer: "t", fetchImpl: (async () => new Response(JSON.stringify({ detail: "credits depleted" }), { status: 402 })) as unknown as typeof fetch });
+    expect((await broke.social(["solana"], 5)).notes).toEqual(["X: no credits left"]);
+  });
+});
