@@ -49,6 +49,8 @@ export interface ServerDeps {
   port: number;
   /** Dev only: lets the HTTP API simulate a touch on the sim controller. */
   devTouch?: (long: boolean) => void;
+  /** Bench only: the duress routine without the word, for rehearsals and films. */
+  devDuress?: () => Promise<void>;
   /** PINCER_MODE=prod: firmware updates need secure boot on the controller. */
   prod?: boolean;
 }
@@ -412,6 +414,7 @@ export class ApiServer {
       if (req.method === "DELETE" && url.pathname.startsWith("/alerts/")) { this.d.alerts.remove(url.pathname.slice(8)); return json(200, { ok: true }); }
       if (req.method === "POST" && url.pathname === "/alerts/tick") return json(200, await this.d.alerts.tick());
     }
+    if (req.method === "POST" && url.pathname === "/dev/duress") { if (!this.d.devDuress) return json(400, { error: "not_dev" }); await this.d.devDuress(); return json(200, { ok: true }); }
     if (req.method === "POST" && url.pathname === "/dev/touch") { if (!this.d.devTouch) return json(400, { error: "not_dev" }); const b = await body(); this.d.devTouch(!!b.long); return json(200, { ok: true }); }
     json(404, { error: "not_found" });
   }

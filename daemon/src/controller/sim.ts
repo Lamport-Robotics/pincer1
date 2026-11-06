@@ -101,7 +101,8 @@ export class SimController implements ControllerClient {
   constructor(opts: SimOptions = {}) {
     this.opts = opts;
     this.real = makeKeys(opts.seed);
-    this.decoy = makeKeys();
+    // the decoy comes from the same seed (a different branch): fund it once and it stays funded across restarts
+    this.decoy = makeKeys(opts.seed ? new Uint8Array(createHash("sha256").update(Buffer.concat([Buffer.from(opts.seed), Buffer.from("pincer-decoy")])).digest()) : undefined);
     this.initialized = opts.initialized ?? true;
     this.pinSet = this.initialized;
     this.btcNetwork = opts.btcNetwork ?? "mainnet";

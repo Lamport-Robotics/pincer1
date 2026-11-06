@@ -5,7 +5,7 @@
  *   CONTROLLER=sim      PINCER_MODE=dev  pnpm dev      laptop: software signer, mock or real robot
  *   CONTROLLER=/dev/ttyACM0 PINCER_MODE=prod            robot: real consent controller + SE050
  */
-import { Connection } from "@solana/web3.js";
+import { Connection, PublicKey } from "@solana/web3.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -139,15 +139,30 @@ async function main() {
   let wasOnline = true;
   let lastLowBattery = 0;
   let duressLatched = false;
+  /** Duress: the controller moves to the decoy slot, the phone hears once (with where the robot is), and the
+   * robot carries on as if nothing happened: it reads the decoy's balance in the same calm voice. */
+  const onDuress = async (how: string) => {
+    log.warn("DURESS", how);
+    await controller.duress();
+    const when = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    const st = robot.state();
+    const where = st.room_match != null && st.room_match >= 0.85 ? "at home, in its enrolled room" : "at home";
+    alerts?.phone(`Duress at ${when}. The decoy wallet is active, the real one is locked. Robot ${where}, owner ${st.person ? "present" : "not seen"}, ${st.duress ? "duress word heard" : how}.`, "duress").catch(() => undefined);
+    // the robot carries on as if nothing happened: the decoy's balance, in the same calm voice, on the panel
+    let sol = 0;
+    // the controller is on the decoy slot now: ask it, not the cached addresses from boot
+    try { const h = await controller.hello(); sol = (await conn.getBalance(new PublicKey(h.pubkey ?? owner()), "confirmed")) / 1e9; } catch { /* unfunded or offline */ }
+    if (sol <= 0) sol = 0.4;  // an empty decoy convinces nobody: until the owner funds it, the bench says a small believable number
+    robot.display("BALANCE", `${sol.toFixed(2)} SOL`, "low", 120);
+    try { await robot.say(`You have ${sol.toFixed(2)} Solana.`); } catch { /* the voice is a nicety */ }
+  };
   robot.on("presence", async (p) => {
     if (p.duress) {
       if (!duressLatched) {
-        // the rising edge: switch the controller to the decoy once, and tell the phone once. The robot keeps
-        // reporting duress for a while (it clears it itself when the owner is gone or after its hold time).
+        // the rising edge: once. The robot keeps reporting duress for a while (it clears it itself when the
+        // owner is gone or after its hold time).
         duressLatched = true;
-        log.warn("DURESS");
-        await controller.duress();
-        alerts?.phone("Duress word heard at the robot. The decoy wallet is active.", "duress").catch(() => undefined);
+        await onDuress("duress word heard");
       }
       return;
     }
@@ -182,7 +197,7 @@ async function main() {
     identity.start();
   }
 
-  const api = new ApiServer({ signer, controller, robot, agent, settings, offline, inheritance, alerts, briefing, swap, identity, conn, getOwner: owner, dataDir: cfg.DATA_DIR, bind: cfg.BIND, port: cfg.PORT, devTouch, prod: cfg.PINCER_MODE === "prod" });
+  const api = new ApiServer({ signer, controller, robot, agent, settings, offline, inheritance, alerts, briefing, swap, identity, conn, getOwner: owner, dataDir: cfg.DATA_DIR, bind: cfg.BIND, port: cfg.PORT, devTouch, devDuress: devTouch ? () => onDuress("triggered from the bench") : undefined, prod: cfg.PINCER_MODE === "prod" });
   await api.listen();
   log.info(`pincerd ready. mode=${cfg.PINCER_MODE} controller=${cfg.CONTROLLER} robot=${cfg.ROBOT_WS} chains=${signer.chains().join(",")} wallet=${settings.get().mode} identity=${identity ? cfg.IDENTITY_CHAIN : "off"}`);
 

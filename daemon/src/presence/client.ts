@@ -33,6 +33,8 @@ export interface RobotLink {
   /** True when the state is fresh (< 6 s) and the owner is verified and nothing is wrong. */
   ownerPresent(): boolean;
   say(text: string): Promise<void>;
+  /** Two lines on the robot's body panel for a while (the chassis OLED today, the front display on v1). */
+  display(title: string, body: string, level?: "low" | "medium" | "high" | "block", ttlSecs?: number): void;
   askPassphrase(): Promise<boolean>;
   attention(): Promise<void>;
   morningReport(items: string[]): Promise<void>;
@@ -99,6 +101,7 @@ export class RobotClient extends EventEmitter implements RobotLink {
     return Date.now() / 1000 - p.ts < 6 && p.person && p.owner && !p.duress && !p.moved;
   }
   async say(text: string) { await this.request({ t: "say", text }, 60_000); }
+  display(title: string, body: string, level: "low" | "medium" | "high" | "block" = "low", ttlSecs = 60) { this.send({ t: "display", title, body, level, ttl_secs: ttlSecs }); }
   async askPassphrase() { const m = await this.request({ t: "ask_passphrase" }, 30_000); return !!m?.ok; }
   async attention() { this.send({ t: "attention" }); }
   async morningReport(items: string[]) { await this.request({ t: "morning_report", items }, 300_000); }
@@ -122,6 +125,7 @@ export class MockRobot extends EventEmitter implements RobotLink {
   state() { return { ...this.cur, ts: Date.now() / 1000 }; }
   ownerPresent() { const p = this.cur; return p.person && p.owner && !p.duress && !p.moved; }
   async say(text: string) { this.spoken.push(text); this.log(`[robot says] ${text}`); }
+  display(title: string, body: string) { this.log(`[robot panel] ${title} | ${body}`); }
   async askPassphrase() { return this.passphraseOk; }
   async attention() {}
   async morningReport(items: string[]) { for (const i of items) await this.say(i); }
