@@ -147,7 +147,9 @@ async function main() {
     const when = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
     const st = robot.state();
     const where = st.room_match != null && st.room_match >= 0.85 ? "at home, in its enrolled room" : "at home";
-    alerts?.phone(`Duress at ${when}. The decoy wallet is active, the real one is locked. Robot ${where}, owner ${st.person ? "present" : "not seen"}, ${st.duress ? "duress word heard" : how}.`, "duress").catch(() => undefined);
+    // the alert goes to the people the owner chose, not to the owner: it is written for them
+    const name = process.env.OWNER_NAME || "the owner";
+    alerts?.phone(`duress word used at ${when}. The decoy wallet is showing, the real one is locked. Robot ${where}, ${name} ${st.person ? "is in the room, not alone" : "not seen"}. Call ${name} on a pretext, or call for help`, "duress").catch(() => undefined);
     // the robot carries on as if nothing happened: the decoy's balance, in the same calm voice, on the panel
     let sol = 0;
     // the controller is on the decoy slot now: ask it, not the cached addresses from boot
