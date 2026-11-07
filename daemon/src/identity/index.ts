@@ -20,6 +20,8 @@ import { createPublicClient, decodeEventLog, encodeFunctionData, getAddress, htt
 import type { ControllerClient, EvmClaims, IdentityStatus, PendingHook } from "../controller/types.js";
 import { log } from "../config.js";
 import { semverOf } from "../firmware.js";
+import { PeaqosClient, RuntimeError } from "@peaqos/peaq-os-sdk";
+import { identityAccount } from "./peaqos-account.js";
 import { DEPLOYMENTS, MACHINE_TYPE, SUBSCRIPTION_TIER, credentialSubjectOf, machineRegistryAbi, machineStateAndSyncAbi, machineSubscriptionAbi, peaqTokenAbi, pincer1UnitsAbi, type PeaqDeployment } from "./peaq.js";
 
 export interface IdentityOptions {
@@ -111,7 +113,11 @@ export class Identity {
   private save() { if (this.state) writeFileSync(this.path(), JSON.stringify(this.state, null, 2), { mode: 0o600 }); }
 
   /** The contracts the identity key may call; everything else the controller refuses. */
-  private allowList(): string[] { return [this.dep.peaqToken, this.dep.machineStateAndSync, this.dep.machineRegistry, this.opts.unitsContract].map((a) => a.toLowerCase()); }
+  private allowList(): string[] {
+    const allow = [this.dep.peaqToken, this.dep.machineStateAndSync, this.dep.machineRegistry, this.opts.unitsContract];
+    if (this.dep.eventRegistry) allow.push(this.dep.eventRegistry);
+    return allow.map((a) => a.toLowerCase());
+  }
 
   async status(): Promise<IdentityView> {
     const h = await this.controller.hello();
@@ -208,10 +214,10 @@ export class Identity {
   }
 
   /** The real controller keeps the identity enabled across reboots; a controller that does not asks for the long touch again. */
-  private async ensureEnabled(onPending?: PendingHook): Promise<void> {
+  private async ensureEnabled(onPending?: PendingHook): Promise<IdentityStatus> {
     const h = await this.controller.hello()
-    if (h.identity?.enabled && h.identity.chain_id === this.dep.chainId) return
-    await this.enable(onPending)
+    if (h.identity?.enabled && h.identity.chain_id === this.dep.chainId) return h.identity
+    return this.enable(onPending)
   }
 
   private async enable(onPending?: PendingHook): Promise<IdentityStatus> {
@@ -219,6 +225,20 @@ export class Identity {
     const r = await this.controller.identityEnable({ chain_id: this.dep.chainId, allow: this.allowList() }, onPending);
     if (!r.ok) throw new Error(`identity not enabled (${r.reason})`);
     return r.identity;
+  }
+
+  /**
+   * Re-sends the allow list to the controller (one long touch). Needed once on a robot enabled before
+   * EventRegistry joined the list; new robots get the full list at activation.
+   */
+  async refreshAllowList(onPending?: PendingHook): Promise<{ ok: true; allow: string[] } | { ok: false; reason: string }> {
+    if (!this.state?.attestedAt) return { ok: false, reason: "not_activated" };
+    if (this.busy) return { ok: false, reason: `busy: ${this.busy}` };
+    try {
+      const id = await this.enable(onPending);
+      this.schedule(); // a no-op while the weekly timer runs; restarts it after a disable
+      return { ok: true, allow: id.allow };
+    } catch (e) { return { ok: false, reason: String(e) }; } finally { this.busy = null; }
   }
 
   /** Owner's choice to stop: the key is turned off on the controller; the peaq record stays as it is. */
@@ -234,14 +254,41 @@ export class Identity {
     if (this.busy) return { ok: false, reason: `busy: ${this.busy}` };
     this.busy = "heartbeat";
     try {
-      await this.ensureEnabled()
+      const id = await this.ensureEnabled()
       const steps = BigInt(Math.max(0, Math.floor((await this.opts.steps?.()) ?? 0)));
       const hours = Math.min(0xffffffff, Math.floor(this.uptimeHours()));
       const tx = await this.send(st.address, this.opts.unitsContract, encodeFunctionData({ abi: pincer1UnitsAbi, functionName: "heartbeat", args: [BigInt(st.machineId), hours, steps] }));
       st.uptimeHours = this.uptimeHours(); this.startedAt = Date.now();
       st.lastHeartbeat = Date.now(); st.txs.heartbeat = tx; this.save();
+      await this.peaqEvent(st, tx, hours, steps, id.allow).catch((e) => log.warn("identity: peaqOS event failed", e instanceof RuntimeError ? e.code ?? "" : "", String(e)));
       return { ok: true, tx };
     } catch (e) { return { ok: false, reason: String(e) }; } finally { this.busy = null; }
+  }
+
+  /**
+   * The weekly heartbeat as a peaqOS activity event, so the machine builds a credit history (MCR).
+   * Runs inside heartbeat(), which holds `busy`, so it never races send() for a nonce. It never asks for a
+   * touch: until the owner has run refreshAllowList(), it logs and skips.
+   */
+  private async peaqEvent(st: State, unitsTx: Hex, uptimeHours: number, steps: bigint, allowed: string[]) {
+    const registry = this.dep.eventRegistry?.toLowerCase();
+    if (!registry) return;
+    if (!allowed.map((a) => a.toLowerCase()).includes(registry)) { log.warn("identity: EventRegistry is not on the allow list yet; POST /identity/allow once"); return; }
+    const peaqos = new PeaqosClient({ rpcUrl: this.dep.rpc, privateKey: "", deployment: { deploymentId: this.dep.id } }, identityAccount(this.controller, st.address, this.dep.chainId));
+    const raw = JSON.stringify({ kind: "heartbeat", serial: st.serial, uptimeHours, steps: steps.toString(), firmware: st.firmware ?? null, unitsTx });
+    log.info("identity: peaqOS event payload", { raw }); // before sending, so the bytes behind the hash survive a timeout
+    const r = await peaqos.submitEvent({
+      machineId: BigInt(st.machineId),
+      eventType: 1, // activity
+      value: 0,
+      timestamp: Math.floor(Date.now() / 1000) - 60, // a little in the past: the chain rejects a time after the latest block
+      rawData: new TextEncoder().encode(raw),
+      trustLevel: 0, // self-reported
+      sourceChainId: this.dep.chainId,
+      sourceTxHash: unitsTx, // the Pincer1Units heartbeat this event reports
+      metadata: new Uint8Array(),
+    });
+    log.info("identity: peaqOS event", { tx: r.txHash, dataHash: r.dataHash });
   }
 
   /** Called after a firmware update was committed: the record and the DID both get the new version. */

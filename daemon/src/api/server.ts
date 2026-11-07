@@ -319,6 +319,7 @@ export class ApiServer {
       if (!this.d.identity) return json(400, { error: "identity_disabled" });
       if (req.method === "GET" && url.pathname === "/identity") return json(200, await this.d.identity.status());
       if (req.method === "POST" && url.pathname === "/identity/activate") { try { return json(200, await this.d.identity.activate()); } catch (e) { return json(409, { error: String((e as Error)?.message ?? e) }); } }
+      if (req.method === "POST" && url.pathname === "/identity/allow") { const r = await this.d.identity.refreshAllowList(); return json(r.ok ? 200 : 409, r); }
       if (req.method === "POST" && url.pathname === "/identity/heartbeat") { const r = await this.d.identity.heartbeat(); return json(r.ok ? 200 : 409, r); }
       if (req.method === "POST" && url.pathname === "/identity/disable") return json(200, { ok: await this.d.identity.disable() });
       if (req.method === "POST" && url.pathname === "/identity/controller") { const b = await body(); const r = await this.d.identity.setController(String(b.address ?? "") as `0x${string}`); return json(r.ok ? 200 : 409, r); }

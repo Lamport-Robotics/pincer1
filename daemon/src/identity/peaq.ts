@@ -20,6 +20,8 @@ export interface PeaqDeployment {
   machineRegistry: Address;
   machineStateAndSync: Address;
   machineSubscription: Address;
+  /** peaqOS EventRegistry: activity and revenue events that feed the machine's credit rating (mainnet only today). */
+  eventRegistry?: Address;
   /** Where machines.peaq.xyz / the MCR API read 2.0 machines (mainnet only today). */
   mcrApi?: string;
   /** Pincer1Units on this chain, when deployed (IDENTITY_UNITS overrides). */
@@ -35,6 +37,7 @@ export const DEPLOYMENTS: Record<number, PeaqDeployment> = {
     machineRegistry: "0x64b93Cc29b251fAFa83BD110cDB1C24207f85536",
     machineStateAndSync: "0xcD1917FB2a56459AcA34FDD118e08776dE0890f2",
     machineSubscription: "0x9e37AD189c334C92e6B8a812Ca4c02f35Ac43895",
+    eventRegistry: "0xA1e7F1d7B24dAb55Dc92491e6d9B89F6E925Ad1e",
     mcrApi: "https://mcr.peaq.xyz",
     units: "0x3e6A4a540344E844db6Ba1640Bf92DB927D60F9a",
   },

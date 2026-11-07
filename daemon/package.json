@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@noble/curves": "1.9.7",
+    "@peaqos/peaq-os-sdk": "0.12.0",
     "@solana/spl-token": "0.4.9",
     "@solana/web3.js": "1.95.8",
     "bitcoinjs-lib": "6.1.7",
@@ -38,7 +39,7 @@
     "vitest": "5.0.3"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "packageManager": "pnpm@10.30.3"
 }
