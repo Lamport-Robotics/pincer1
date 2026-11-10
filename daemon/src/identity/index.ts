@@ -325,6 +325,38 @@ export class Identity {
     } catch (e) { return { ok: false, reason: String(e) }; } finally { this.busy = null; }
   }
 
+  /**
+   * Adds the owner's wallet as a second verification method on the DID document (Ed25519 for a Solana wallet),
+   * so a marketplace that asks "sign with the key that controls this machine" can accept that wallet's signature.
+   * The robot's own key stays #key-1; setVerificationMethods replaces the whole array, so it is re-read first.
+   */
+  async setWalletKey(solanaPubkey: string): Promise<{ ok: true; txs: Hex[]; methods: unknown } | { ok: false; reason: string }> {
+    const st = this.state
+    if (!st?.attestedAt) return { ok: false, reason: "not_activated" }
+    let keyBytes: Uint8Array
+    try { const { PublicKey } = await import("@solana/web3.js"); keyBytes = new PublicKey(solanaPubkey).toBytes(); } catch { return { ok: false, reason: "bad_solana_pubkey" } }
+    if (this.busy) return { ok: false, reason: `busy: ${this.busy}` }
+    this.busy = "wallet key"
+    try {
+      await this.ensureEnabled()
+      const id = BigInt(st.machineId)
+      const current = await this.client.readContract({ address: this.dep.machineRegistry, abi: machineRegistryAbi, functionName: "verificationMethodsOf", args: [id] })
+      const controller = (await this.didController()) ?? st.address
+      const wallet = { id: "#key-2", methodType: "Ed25519VerificationKey2020", controller, publicKeyMultibase: multibaseEd25519(keyBytes) }
+      const methods = [...current.filter((m) => m.id !== "#key-2").map((m) => ({ id: m.id, methodType: m.methodType, controller: m.controller, publicKeyMultibase: m.publicKeyMultibase })), wallet]
+      const txs: Hex[] = []
+      txs.push(await this.send(st.address, this.dep.machineRegistry, encodeFunctionData({ abi: machineRegistryAbi, functionName: "setVerificationMethods", args: [id, methods] })))
+      txs.push(await this.send(st.address, this.dep.machineRegistry, encodeFunctionData({ abi: machineRegistryAbi, functionName: "setAuthentication", args: [id, methods.map((_, i) => BigInt(i))] })))
+      return { ok: true, txs, methods }
+    } catch (e) { return { ok: false, reason: String(e) }; } finally { this.busy = null; }
+  }
+
+  async verificationMethods(): Promise<unknown> {
+    const st = this.state
+    if (!st) return []
+    try { return await this.client.readContract({ address: this.dep.machineRegistry, abi: machineRegistryAbi, functionName: "verificationMethodsOf", args: [BigInt(st.machineId)] }) } catch { return [] }
+  }
+
   async didController(): Promise<Address | null> {
     const st = this.state
     if (!st) return null
@@ -419,6 +451,10 @@ export async function verifyProof(message: string, signature: Hex, serial: strin
 const toHex = (b: Uint8Array): Hex => ("0x" + Buffer.from(b).toString("hex")) as Hex;
 
 /** `z` + base58btc(multicodec secp256k1-pub 0xe7 0x01 ‖ compressed key): the usual publicKeyMultibase for secp256k1. */
+export function multibaseEd25519(key: Uint8Array): string {
+  if (key.length !== 32) throw new Error("32-byte ed25519 key expected");
+  return "z" + base58(Buffer.concat([Buffer.from([0xed, 0x01]), Buffer.from(key)]));
+}
 export function multibaseSecp256k1(compressedHex: string): string {
   const key = Buffer.from(compressedHex.replace(/^0x/, ""), "hex");
   if (key.length !== 33) throw new Error("compressed secp256k1 key expected");

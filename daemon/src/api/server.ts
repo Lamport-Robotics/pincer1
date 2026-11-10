@@ -324,6 +324,8 @@ export class ApiServer {
       if (req.method === "POST" && url.pathname === "/identity/disable") return json(200, { ok: await this.d.identity.disable() });
       if (req.method === "POST" && url.pathname === "/identity/controller") { const b = await body(); const r = await this.d.identity.setController(String(b.address ?? "") as `0x${string}`); return json(r.ok ? 200 : 409, r); }
       if (req.method === "GET" && url.pathname === "/identity/controller") return json(200, { controller: await this.d.identity.didController() });
+      if (req.method === "POST" && url.pathname === "/identity/keys") { const b = await body(); const r = await this.d.identity.setWalletKey(String(b.solana ?? "")); return json(r.ok ? 200 : 409, r); }
+      if (req.method === "GET" && url.pathname === "/identity/keys") return json(200, { methods: await this.d.identity.verificationMethods() });
     }
     if (req.method === "POST" && url.pathname === "/lock") { await this.d.controller.lock(); return json(200, { ok: true }); }
     if (req.method === "POST" && url.pathname === "/unlock") return json(200, { ok: await this.d.controller.unlock() });

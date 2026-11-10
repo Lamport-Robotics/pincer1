@@ -76,6 +76,8 @@ export const machineRegistryAbi = parseAbi([
   "function verificationMethodsOf(uint256 tokenId) view returns (VerificationMethod[])",
   "function setServiceEndpoints(uint256 tokenId, ServiceEndpoint[] endpoints)",
   "function setController(uint256 tokenId, address controller)",
+  "function setVerificationMethods(uint256 tokenId, VerificationMethod[] methods)",
+  "function setAuthentication(uint256 tokenId, uint256[] indices)",
   "event ControllerUpdated(uint256 indexed tokenId, address indexed previous, address indexed controller)",
   "event MachineMinted(uint256 indexed tokenId, address indexed to, address indexed controller, string machineType)",
 ]);
