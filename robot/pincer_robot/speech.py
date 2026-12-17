@@ -87,7 +87,11 @@ def elevenlabs_voice_settings(urgency: float = 0.0, model_id: str = "") -> dict[
     everyday speech, creative once a line is urgent."""
     u = clamp_urgency(urgency)
     if model_id.startswith("eleven_v3"):
-        return {"stability": 0.0 if u >= 0.5 else 0.5, "similarity_boost": 0.8, "use_speaker_boost": True}
+        return {
+            "stability": 0.0 if u >= 0.5 else 0.5,
+            "similarity_boost": 0.8,
+            "use_speaker_boost": True,
+        }
     if u <= 0:
         return None
     return {

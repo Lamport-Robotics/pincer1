@@ -60,6 +60,7 @@ PACK_FULL_V = OCV_3S[-1][0]  # 12.6
 PACK_NOMINAL_V = 11.1
 
 CHARGE_THRESHOLD_A = 0.3
+STALE_S = 60.0  # a reading older than this is no longer the battery's state
 
 _OCV_V = [v for v, _ in OCV_3S]
 _OCV_P = [p for _, p in OCV_3S]
@@ -225,13 +226,15 @@ def make_battery_sensor(
     shunt_ohm: float = 0.002,
     mock_pct: float = 55.0,
     mock_drain_s: float = 1800.0,
-) -> BatterySensor:
-    """INA226 on the robot; a slowly draining mock on a laptop (or when the bus is absent)."""
+) -> BatterySensor | None:
+    """INA226 on the robot; a slowly draining mock with ``--mock``. None on a robot whose monitor is
+    missing or silent: no battery is reported then, never an invented one."""
     if not mock:
         try:
             return Ina226Sensor(bus, addr, shunt_ohm)
         except Exception as exc:  # ImportError (no smbus2), OSError (no bus / no chip)
-            log.warning("INA226 unavailable (%s): battery is a mock pack", exc)
+            log.warning("INA226 unavailable (%s): the robot reports no battery", exc)
+            return None
     slope = -(PACK_FULL_V - PACK_EMPTY_V) / max(60.0, mock_drain_s)
     return MockBatterySensor.at_pct(mock_pct, slope_v_per_s=slope)
 
@@ -241,7 +244,7 @@ class BatteryMonitor:
 
     def __init__(
         self,
-        sensor: BatterySensor,
+        sensor: BatterySensor | None,
         *,
         tau_s: float = 2.0,
         charge_threshold_a: float = CHARGE_THRESHOLD_A,
@@ -258,8 +261,11 @@ class BatteryMonitor:
         self.last: BatteryState | None = None
         self.errors = 0
 
-    def read(self, now: float | None = None) -> BatteryState:
-        """One sample. On a sensor error the previous state is returned (``errors`` counts)."""
+    def read(self, now: float | None = None) -> BatteryState | None:
+        """One sample. On a sensor error the previous state is returned (``errors`` counts) for up
+        to ``STALE_S``; after that, or with no sensor at all, None: the battery is not known."""
+        if self.sensor is None:
+            return None
         ts = self._clock() if now is None else now
         try:
             raw_v, raw_i = self.sensor.read_raw()
@@ -267,11 +273,9 @@ class BatteryMonitor:
             self.errors += 1
             if self.errors in (1, 10, 100) or self.errors % 1000 == 0:
                 log.error("battery read failed (%d): %s", self.errors, exc)
-            if self.last is not None:
-                return self.last
-            state = BatteryState(0.0, 0.0, 0.0, False, ts)
-            self.last = state
-            return state
+            if self.last is not None and ts - self.last.ts > STALE_S:
+                self.last = None
+            return self.last
         if self.invert_current:
             raw_i = -raw_i
         if self._v is None or self.tau_s <= 0:
@@ -293,4 +297,5 @@ class BatteryMonitor:
         return state
 
     def close(self) -> None:
-        self.sensor.close()
+        if self.sensor is not None:
+            self.sensor.close()

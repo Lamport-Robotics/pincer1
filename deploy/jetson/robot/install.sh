@@ -40,7 +40,7 @@ sudo apt-get install -y --no-install-recommends \
 
 # 2. user + dirs (`pincer`; pincerd has its own user, see deploy/jetson/daemon/install.sh; harmless if it exists)
 id -u pincer >/dev/null 2>&1 || sudo useradd --system --create-home --home-dir /var/lib/pincer1 pincer
-for g in video audio dialout render; do
+for g in video audio dialout render i2c; do
   getent group "$g" >/dev/null && sudo usermod -aG "$g" pincer || true
 done
 # never the controller's group: that port is pincerd's alone

@@ -38,6 +38,8 @@ jetson = [
     "elevenlabs==2.74.1",
     "anthropic==2.3.0",              # PINCER_BRAIN=anthropic (optional at runtime)
     "depthai>=2.29,<3",              # the head camera's stereo depth (depth.py); the v3 API is different
+    "smbus2==0.6.1",                 # the battery monitor on I2C (battery.py)
+    "pyserial==3.5",                 # the servo bus, PINCER_BODY_BACKEND=bus (body/servo.py)
 ]
 # Any CPU-only board (Ubuntu 22.04 + ROS2 Humble): everything from PyPI.
 # onnxruntime (CPU) + buffalo_sc, faster-whisper base int8, resemblyzer on CPU torch (~1 GB wheel).
@@ -50,6 +52,8 @@ pi = [
     "sounddevice==0.5.6",
     "elevenlabs==2.74.1",
     "anthropic==2.3.0",
+    "smbus2==0.6.1",
+    "pyserial==3.5",
 ]
 # The head camera's stereo depth for the floor ahead (terrain.py / depth.py).
 depth = [

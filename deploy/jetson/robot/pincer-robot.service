@@ -11,9 +11,9 @@ User=pincer
 Group=pincer
 # video: CSI/USB camera and the Tegra GPU nodes (/dev/nvhost-*, /dev/nvmap are root:video)
 # audio: USB mic/speaker through ALSA/portaudio   dialout: USB lidar serial (/dev/pincer-lidar) and the
-# leg servo bus. The consent controller (/dev/pincer-consent) is group pincer-consent: this service is
+# leg servo bus   i2c: the battery monitor (INA226). The consent controller (/dev/pincer-consent) is group pincer-consent: this service is
 # not in that group and the device list below does not name it, so only pincerd can open it.
-SupplementaryGroups=video audio dialout render
+SupplementaryGroups=video audio dialout render i2c
 WorkingDirectory=/opt/pincer1/current/robot
 EnvironmentFile=/etc/pincer1/robot.env
 # Model caches (~/.insightface, ~/.cache/huggingface, ~/.nv) and the enrolment live under /var/lib/pincer1.
@@ -43,6 +43,8 @@ DeviceAllow=char-video4linux rw
 DeviceAllow=char-alsa rw
 DeviceAllow=char-ttyUSB rw
 DeviceAllow=/dev/pincer-lidar rw
+# battery monitor (INA226, /dev/i2c-7)
+DeviceAllow=char-i2c rw
 # Tegra GPU: /dev/nvhost-*, /dev/nvmap, /dev/nvgpu/* and /dev/dri/* for CUDA, nvargus and the
 # display-less EGL path. A group that does not exist on your kernel is logged and skipped; check
 # `cat /proc/devices` against `journalctl -u pincer-robot | grep -i device` after the first start.

@@ -78,10 +78,7 @@ def test_sensor_errors_keep_last_state() -> None:
     good = mon.read()
     sensor.fail = True
     assert mon.read() is good and mon.errors == 1
-    fresh = BatteryMonitor(MockBatterySensor(fail := 11.0), tau_s=0.0)
-    fresh.sensor.fail = True  # type: ignore[attr-defined]
-    st = fresh.read()
-    assert st == BatteryState(0.0, 0.0, 0.0, False, st.ts) and fail == 11.0
+    assert good is not None
 
 
 def test_mock_pack_drains_and_charges_on_a_slope() -> None:
@@ -145,11 +142,26 @@ def test_ina226_register_decoding_with_fake_smbus(monkeypatch) -> None:  # noqa:
     assert buses[0].closed
     with pytest.raises(ValueError):
         Ina226Sensor(shunt_ohm=0)
-    # Real factory falls back to the mock when the chip is not there.
+    # No chip on the bus: no battery, not a made-up one.
     fake.SMBus = lambda bus: (_ for _ in ()).throw(OSError("no /dev/i2c-7"))  # type: ignore[attr-defined]
-    assert isinstance(make_battery_sensor(mock=False), MockBatterySensor)
+    assert make_battery_sensor(mock=False) is None
 
 
-def test_make_battery_sensor_without_smbus2_falls_back(monkeypatch) -> None:  # noqa: ANN001
+def test_make_battery_sensor_without_smbus2_reports_none(monkeypatch) -> None:  # noqa: ANN001
     monkeypatch.setitem(sys.modules, "smbus2", None)  # import raises ImportError
-    assert isinstance(make_battery_sensor(mock=False), MockBatterySensor)
+    assert make_battery_sensor(mock=False) is None
+
+
+def test_no_sensor_or_a_silent_one_is_no_battery() -> None:
+    assert BatteryMonitor(None).read() is None
+
+    sensor = MockBatterySensor(11.5, -1.0)
+    sensor.fail = True
+    mon = BatteryMonitor(sensor, tau_s=0.0)
+    assert mon.read(now=0.0) is None  # never a pack at 0 %, which would phone the owner
+    sensor.fail = False
+    good = mon.read(now=1.0)
+    assert good is not None and good.voltage == 11.5
+    sensor.fail = True
+    assert mon.read(now=30.0) == good  # a short dropout keeps the last reading
+    assert mon.read(now=120.0) is None
