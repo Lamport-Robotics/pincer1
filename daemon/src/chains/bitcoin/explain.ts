@@ -4,7 +4,7 @@ import type { Explanation } from "../../tx/explain.js";
 import { short } from "../../tx/explain.js";
 import type { RiskLevel, RiskVerdict } from "../../risk/filter.js";
 import type { AssessCtx, ExplainCtx } from "../types.js";
-import { DUST_INPUT_SATS, type BtcParsed } from "./psbt.js";
+import { CONTROLLER_MAX_INPUTS, CONTROLLER_MAX_OUTPUTS, CONTROLLER_MAX_PSBT, DUST_INPUT_SATS, type BtcParsed } from "./psbt.js";
 
 export function fmtBtc(sats: bigint): string {
   if (sats === 0n) return "0 BTC";
@@ -82,9 +82,13 @@ export function assessBtc(p: BtcParsed, ctx: AssessCtx): RiskVerdict {
     if (share > 0.9 && !(p.dest && ctx.addressBook[p.dest])) raise("block", `it empties your wallet: ${Math.round(share * 100)}% of your bitcoin to an address not in your contacts.`);
     else if (share > 0.5 && !(p.dest && ctx.addressBook[p.dest])) raise("high", `it moves ${Math.round(share * 100)}% of your bitcoin.`);
   }
-  if (p.satsOut > ctx.dailyLimit) raise("medium", "it is above your daily limit; I'll need a long touch.");
+  if (p.satsOut > ctx.dailyLimit) raise("medium", "it is above your daily limit, so you'll have to allow this one by hand.");
   if (ctx.origin && ctx.originAllowlist.length && !originAllowed(ctx.origin, ctx.originAllowlist) && p.satsOut > 100_000n) raise("medium", `the request comes from ${ctx.origin.replace(/^https?:\/\//, "")}, which is not on your trusted sites.`);
-  if (p.foreignInputs > 0) raise("medium", "other people's coins are in this transaction (a coinjoin or payjoin).");
+  if (p.foreignInputs > 0) raise("block", "other people's coins are in this transaction (a coinjoin or payjoin), and my controller only signs when every coin is yours.");
+  const coins = p.ownerInputs.length + p.foreignInputs + p.inputsWithoutValue;
+  if (coins > CONTROLLER_MAX_INPUTS) raise("block", `it spends ${coins} coins at once and my controller takes ${CONTROLLER_MAX_INPUTS} at most.`);
+  if (p.outputs.length > CONTROLLER_MAX_OUTPUTS) raise("block", `it has ${p.outputs.length} outputs and my controller takes ${CONTROLLER_MAX_OUTPUTS} at most.`);
+  if (p.controllerPsbt.length > CONTROLLER_MAX_PSBT) raise("block", `the request is ${p.controllerPsbt.length} bytes and my controller takes ${CONTROLLER_MAX_PSBT} at most.`);
 
   if (reasons.length === 0) reasons.push("nothing unusual.");
   return { level, reasons };

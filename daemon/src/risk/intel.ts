@@ -4,6 +4,7 @@
  * more than a few seconds.
  */
 import { Connection, PublicKey } from "@solana/web3.js";
+import { TOKEN, TOKEN_2022 } from "../tx/known.js";
 
 export interface AddressIntel {
   address: string;
@@ -31,6 +32,7 @@ const TTL_MS = 5 * 60_000;
 export class Intel {
   private addr = new Map<string, AddressIntel>();
   private mints = new Map<string, MintIntel>();
+  private accountMints = new Map<string, string>();
   constructor(private conn: Connection, private timeoutMs = 4000) {}
 
   private withTimeout<T>(p: Promise<T>, fallback: T): Promise<T> {
@@ -58,6 +60,18 @@ export class Intel {
     };
     this.addr.set(a, out);
     return out;
+  }
+
+  /** The mint a token account holds, or null when the chain cannot tell us. A token account never changes mint. */
+  async mintOfAccount(account: string): Promise<string | null> {
+    const hit = this.accountMints.get(account);
+    if (hit) return hit;
+    const info = await this.withTimeout(this.conn.getAccountInfo(new PublicKey(account), "confirmed"), null);
+    const owner = info?.owner.toBase58();
+    if (!info || info.data.length < 165 || (owner !== TOKEN && owner !== TOKEN_2022)) return null;
+    const mint = new PublicKey(info.data.subarray(0, 32)).toBase58();
+    this.accountMints.set(account, mint);
+    return mint;
   }
 
   async mint(m: string): Promise<MintIntel> {

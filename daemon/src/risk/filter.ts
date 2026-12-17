@@ -99,7 +99,7 @@ export function assess(input: RiskInput): RiskVerdict {
       if (share > 0.9 && !inBook) raise("block", `it empties your wallet: ${Math.round(share * 100)}% of your SOL to an address not in your contacts.`);
       else if (share > 0.5 && !inBook) raise("high", `it moves ${Math.round(share * 100)}% of your SOL.`);
     }
-    if (input.dailyLimitLamports != null && tx.lamportsOut > input.dailyLimitLamports) raise("medium", "it is above your daily limit; I'll need a long touch.");
+    if (input.dailyLimitLamports != null && tx.lamportsOut > input.dailyLimitLamports) raise("medium", "it is above your daily limit, so you'll have to allow this one by hand.");
   }
 
   // ── token transfers to strangers ──

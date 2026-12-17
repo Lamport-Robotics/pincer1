@@ -59,6 +59,8 @@ export class SolanaAdapter implements ChainAdapter<SolanaParsed> {
     const { messageBytes, version1 } = splitTransaction(bytes);
     const tables = version1 ? {} : await this.lookupTables(bytes);
     const p = parseMessage(messageBytes, { owner: ctx.owner, lookupTables: tables });
+    // a plain Token.transfer does not name its mint: ask the chain which token the source account holds
+    await Promise.all(p.tokenOut.map(async (t) => { if (!t.mint && t.source) t.mint = await this.intel.inner.mintOfAccount(t.source); }));
     const counterparties = new Set<string>();
     if (p.dest) counterparties.add(p.dest);
     for (const t of p.tokenOut) counterparties.add(t.dest);
@@ -91,6 +93,7 @@ export class SolanaAdapter implements ChainAdapter<SolanaParsed> {
     // What the controller refuses on its own is said here, with the reason, before the owner is asked to touch:
     // from the controller it would come back as a bare "policy".
     const hard = controllerLimits(parsed.tx);
+    if (parsed.tx.tokenOut.some((t) => !t.mint)) hard.push("it moves a token and I couldn't find out which one. Check the connection and try again.");
     const size = parsed.messageBytes.length;
     if (size > ED25519_MSG_MAX) hard.unshift(`this transaction is ${size} bytes and my secure chip signs ${ED25519_MSG_MAX} at most. A simpler route, or the same thing in two transactions, may fit.`);
     if (touchesPrivacyRings(parsed.messageBytes)) hard.unshift("it calls Privacy Rings, and I can't show on my screen what that would do yet.");

@@ -12,6 +12,12 @@ export const netOf = (n: BtcNetwork) => (n === "mainnet" ? bitcoin.networks.bitc
 
 /** Below this a change output costs more to spend than it is worth; it goes to the miners instead. */
 export const DUST_SATS = 546;
+/** What the controller takes in one request (firmware/src/btcpsbt.h). */
+export const CONTROLLER_MAX_INPUTS = 8;
+export const CONTROLLER_MAX_OUTPUTS = 8;
+export const CONTROLLER_MAX_PSBT = 4096;
+/** The controller's rule: a fee of a tenth or more of what leaves, or any fee when nothing leaves. Integers, like it. */
+export const isHighFee = (feeSats: bigint, satsOut: bigint) => feeSats > 0n && (satsOut === 0n || feeSats >= satsOut / 10n);
 /** Inputs this small are usually someone's tracking dust. */
 export const DUST_INPUT_SATS = 1000;
 const RBF_SEQUENCE = 0xfffffffd;
@@ -35,6 +41,8 @@ export interface BtcParsed extends ChainParsed {
   sighashAll: boolean;
   memo: string | null;
   psbtBase64: string;
+  /** The PSBT as the controller gets it: every input carries its coin as witness_utxo, previous transactions left out. */
+  controllerPsbt: Uint8Array;
 }
 
 /** vbytes for a P2WPKH spend: overhead + inputs + outputs (+ OP_RETURN). */
@@ -88,7 +96,7 @@ export function buildPsbt(req: BuildRequest): BuildResult {
   let change = 0n;
   let vsize = 0;
   let ok = false;
-  for (const u of candidates) {
+  for (const u of candidates.slice(0, CONTROLLER_MAX_INPUTS)) {
     chosen.push(u); sum += BigInt(u.value);
     vsize = estimateVsize(chosen.length, outs(true));
     fee = BigInt(Math.ceil(vsize * req.feeRate));
@@ -102,6 +110,7 @@ export function buildPsbt(req: BuildRequest): BuildResult {
       ok = true; break;
     }
   }
+  if (!ok && candidates.length > CONTROLLER_MAX_INPUTS && candidates.reduce((a, u) => a + BigInt(u.value), 0n) >= req.amountSats) throw new Error(`this needs more than ${CONTROLLER_MAX_INPUTS} of your coins at once, which is the most the controller signs: send a smaller amount first`);
   if (!ok) throw new Error(`insufficient funds: have ${sum} sats across ${candidates.length} spendable coins, need ${req.amountSats} plus fee`);
 
   const psbt = new bitcoin.Psbt({ network });
@@ -132,7 +141,11 @@ export function parsePsbt(bytes: Uint8Array, owner: string, network: BtcNetwork)
     let script: Buffer | null = wu?.script ?? null;
     let value: number | null = wu?.value ?? null;
     if (!wu && d.nonWitnessUtxo) {
-      try { const prev = bitcoin.Transaction.fromBuffer(d.nonWitnessUtxo); const o = prev.outs[tin.index]; script = o.script; value = o.value; } catch { /* unreadable previous tx */ }
+      try {
+        const prev = bitcoin.Transaction.fromBuffer(d.nonWitnessUtxo);
+        const o = prev.outs[tin.index];
+        if (prev.getHash().equals(tin.hash)) { script = o.script; value = o.value; } // some other transaction proves nothing
+      } catch { /* unreadable previous tx */ }
     }
     if (script && script.equals(ownerScript)) {
       if (value == null) inputsWithoutValue++;
@@ -163,8 +176,15 @@ export function parsePsbt(bytes: Uint8Array, owner: string, network: BtcNetwork)
   if (feeSats < 0n && inputsWithoutValue === 0 && foreignInputs === 0) dangers.push({ kind: "unknown_change", detail: "outputs exceed inputs; the PSBT is malformed" });
 
   const tokenOut: ChainTokenMove[] = [];
+  // the controller reads witness_utxo only; a site may have sent the whole previous transaction instead
+  const slim = psbt.clone();
+  slim.data.inputs.forEach((d, i) => {
+    const own = ownerInputs.find((o) => o.index === i);
+    if (own && !d.witnessUtxo) d.witnessUtxo = { script: ownerScript, value: own.value };
+    if (d.witnessUtxo) delete d.nonWitnessUtxo;
+  });
   return {
-    chain: "bitcoin", network, ownerInputs, foreignInputs, inputsWithoutValue, outputs, satsOut, feeSats, changeSats, rbf, sighashAll, memo, psbtBase64: psbt.toBase64(),
+    chain: "bitcoin", network, ownerInputs, foreignInputs, inputsWithoutValue, outputs, satsOut, feeSats, changeSats, rbf, sighashAll, memo, psbtBase64: psbt.toBase64(), controllerPsbt: new Uint8Array(slim.toBuffer()),
     nativeOut: satsOut, nativeUnit: "sats", dest, tokenOut, dangers, programs: [], signers: ownerInputs.length ? [owner] : [],
     counterparties: paying.map((o) => o.address).filter((a): a is string => !!a && a !== owner),
   };

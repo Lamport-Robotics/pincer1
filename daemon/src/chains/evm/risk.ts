@@ -81,7 +81,7 @@ export function assessEvm(p: EvmParsed, ctx: AssessCtx): RiskVerdict {
       if (share > 0.9 && !inBook) raise("block", `it empties your wallet: ${Math.round(share * 100)}% of your ${fmtNativeEvm(0n, p.chainId).split(" ")[1]} to an address not in your contacts.`);
       else if (share > 0.5 && !inBook) raise("high", `it moves ${Math.round(share * 100)}% of your balance.`);
     }
-    if (p.value > ctx.dailyLimit) raise("medium", "it is above your daily limit; I'll need a long touch.");
+    if (p.value > ctx.dailyLimit) raise("medium", "it is above your daily limit, so you'll have to allow this one by hand.");
     // gas sanity: paying more than a tenth of the value in fees is a sign of a mis-set or hostile gas limit
     if (p.maxFeeWei * 10n > p.value) raise("medium", `the fee can reach ${Number(formatUnits(p.maxFeeWei * 10_000n / p.value, 2)).toFixed(0)}% of the amount sent.`);
   }

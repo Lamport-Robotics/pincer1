@@ -8,7 +8,7 @@ import type { RiskVerdict } from "../../risk/filter.js";
 import type { BtcClaims, BtcDanger } from "../../controller/types.js";
 import type { AssessCtx, ChainAdapter, ChainAddressIntel, ChainIntel, ExplainCtx, ParseContext } from "../types.js";
 import { Esplora } from "./esplora.js";
-import { buildPsbt, finalisePsbt, parsePsbt, sameTransaction, type BtcNetwork, type BtcParsed } from "./psbt.js";
+import { buildPsbt, finalisePsbt, isHighFee, parsePsbt, sameTransaction, type BtcNetwork, type BtcParsed } from "./psbt.js";
 import { assessBtc, explainBtc, fmtBtc } from "./explain.js";
 
 const TTL_MS = 5 * 60_000;
@@ -49,15 +49,14 @@ export class BitcoinAdapter implements ChainAdapter<BtcParsed> {
   intelFor() { return this.intel; }
 
   async parse(bytes: Uint8Array, ctx: ParseContext): Promise<BtcParsed> { return parsePsbt(bytes, ctx.owner, this.network); }
-  signingBytes(bytes: Uint8Array) { return bytes; }
+  signingBytes(_bytes: Uint8Array, p: BtcParsed) { return p.controllerPsbt; }
   explain(p: BtcParsed, ctx: ExplainCtx): Explanation { return explainBtc(p, ctx); }
   assess(p: BtcParsed, ctx: AssessCtx): RiskVerdict { return assessBtc(p, ctx); }
 
   claims(p: BtcParsed): BtcClaims {
     const dangerous = new Set<BtcDanger>();
     for (const d of p.dangers) dangerous.add(d.kind as BtcDanger);
-    // the controller's rule: a fee of 10 % or more of what leaves, or any fee when nothing leaves
-    if (p.feeSats > 0n && (p.satsOut === 0n || Number(p.feeSats) / Number(p.satsOut) >= 0.10)) dangerous.add("high_fee");
+    if (isHighFee(p.feeSats, p.satsOut)) dangerous.add("high_fee");
     return { network: this.network, sats_out: p.satsOut.toString(), dest: p.dest ?? "", fee_sats: p.feeSats >= 0n ? p.feeSats.toString() : "0", inputs: p.ownerInputs.length, dangerous: [...dangerous] };
   }
 
