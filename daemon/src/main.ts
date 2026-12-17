@@ -13,6 +13,7 @@ import { config, log } from "./config.js";
 import { SimController } from "./controller/sim.js";
 import { SerialController } from "./controller/serial.js";
 import type { ControllerClient } from "./controller/types.js";
+import { describeLimits, missingLimits } from "./controller/limits.js";
 import { confirmFirmware } from "./firmware.js";
 import { MockRobot, RobotClient, type RobotLink } from "./presence/client.js";
 import { Signer } from "./sign.js";
@@ -87,6 +88,17 @@ async function main() {
     const r = await controller.setDuressPin();
     log.info(r.ok ? "duress rhythm set" : `duress rhythm not set (${r.reason}); set it later with POST /duress/set_pin`);
     hello = await controller.hello();
+  }
+  // a new controller allows nothing to leave until it has daily limits
+  const missing = hello.pin_set ? missingLimits(hello.policy, { lamports: cfg.dailyLimitLamports, wei: cfg.dailyLimitWei, sats: cfg.dailyLimitSats }) : {};
+  if (Object.keys(missing).length) {
+    if (hello.locked) log.warn("no daily limit set on the controller, so nothing can be sent. Unlock it, then POST /limits");
+    else {
+      log.warn(`no daily limit yet. Check the numbers on the robot's display and tap your PIN rhythm to accept them${Object.keys(missing).length > 2 ? " (two screens, one rhythm each)" : ""}. They come from DAILY_LIMIT_SOL, DAILY_LIMIT_ETH and DAILY_LIMIT_BTC.`);
+      const r = await controller.setLimits(missing).catch((e) => ({ ok: false as const, reason: String(e) }));
+      hello = await controller.hello();
+      log.info(r.ok ? "daily limits set" : `daily limits not complete (${r.reason}); set them later with POST /limits`, describeLimits(hello.policy));
+    }
   }
   if (hello.update?.trial) {
     // the image we are talking to is the one staged by the previous daemon run; it booted, answered hello and

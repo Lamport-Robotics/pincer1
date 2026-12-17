@@ -28,6 +28,29 @@ function harness(opts: { autoTouch?: boolean; dailyLimitLamports?: bigint; ttlMs
 }
 
 describe("signing pipeline", () => {
+  it("a plain token transfer is claimed with the mint of the account it leaves", async () => {
+    const { sim, robot, signer } = harness();
+    const bytes = F.legacy([F.usdcTransfer(F.strangerUsdc, 5)]);
+    // without the chain nobody can say which token moves, so nobody is asked to touch
+    const blind = await signer.sign({ txBytes: bytes, source: "extension" });
+    expect(blind).toMatchObject({ ok: false, reason: "blocked" });
+    const account = Buffer.alloc(165); F.usdc.toBuffer().copy(account);
+    const adapter = signer.adapter("solana") as any;
+    adapter.conn.getAccountInfo = async (k: PublicKey) => (k.equals(F.ownerUsdc) ? { owner: F.TOKEN_PROGRAM_ID, data: account, lamports: 1, executable: false } : null);
+    const seen: any[] = []; const real = sim.sign.bind(sim);
+    sim.sign = ((k: any, b: any, c: any, ...rest: any[]) => { seen.push(c); return (real as any)(k, b, c, ...rest); }) as any;
+    const r = await signer.sign({ txBytes: bytes, source: "extension" });
+    expect(r.ok).toBe(true);
+    expect(seen[0].token_out).toEqual([{ mint: F.usdc.toBase58(), amount: "5000000", dest: F.strangerUsdc.toBase58() }]);
+    expect(robot.spoken.join(" ")).toMatch(/5 USDC/);
+  });
+
+  it("signs SOL to a person and a token to that person's token account in one transaction", async () => {
+    const { signer } = harness();
+    const r = await signer.sign({ txBytes: F.legacy([F.transfer(F.stranger, 0.1), F.usdcTransferChecked(F.strangerUsdc, 3)]), source: "extension" });
+    expect(r.ok).toBe(true);
+  });
+
   it("explains, asks, signs a normal transfer and returns a valid signature", async () => {
     const { sim, robot, signer } = harness();
     const txBytes = F.legacy([F.transfer(F.stranger, 0.5)]);

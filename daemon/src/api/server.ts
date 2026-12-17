@@ -29,6 +29,7 @@ import type { Connection } from "@solana/web3.js";
 import { log } from "../config.js";
 import { flashFirmware, confirmFirmware, checkImage } from "../firmware.js";
 import type { Identity } from "../identity/index.js";
+import { describeLimits, parseLimits } from "../controller/limits.js";
 
 export interface ServerDeps {
   signer: Signer;
@@ -198,7 +199,7 @@ export class ApiServer {
           if (chain === "bitcoin") {
             const { Transaction } = await import("bitcoinjs-lib");
             const tx = Transaction.fromBuffer(Buffer.from(r.signedTx));
-            return send({ t: "signed", id: m.id, chain, tx: Buffer.from(r.signedTx).toString("hex"), txid: tx.getId() });
+            return send({ t: "signed", id: m.id, chain, psbt: Buffer.from(r.signedPsbt!).toString("base64"), ...(m.finalize === false ? {} : { tx: Buffer.from(r.signedTx).toString("hex"), txid: tx.getId() }) });
           }
           return send({ t: "signed", id: m.id, chain, tx: chain === "evm" ? "0x" + Buffer.from(r.signedTx).toString("hex") : Buffer.from(r.signedTx).toString("base64") });
         }
@@ -329,6 +330,27 @@ export class ApiServer {
     }
     if (req.method === "POST" && url.pathname === "/lock") { await this.d.controller.lock(); return json(200, { ok: true }); }
     if (req.method === "POST" && url.pathname === "/unlock") return json(200, { ok: await this.d.controller.unlock() });
+    // ── the controller's own limits and allowlist: the daemon only asks, the owner's PIN rhythm decides ──
+    if (req.method === "GET" && url.pathname === "/limits") return json(200, describeLimits((await this.d.controller.hello()).policy));
+    if (req.method === "POST" && url.pathname === "/limits") {
+      const l = parseLimits(await body());
+      if (!l.ok) return json(400, { ok: false, reason: "bad_limits", detail: l.detail });
+      await this.d.robot.say("New daily limits. Read them on my screen, then tap your PIN.");
+      const r = await this.d.controller.setLimits(l.limits);
+      await this.d.robot.say(r.ok ? "Limits set." : "Limits not changed.");
+      return json(r.ok ? 200 : 400, { ...r, limits: describeLimits((await this.d.controller.hello()).policy) });
+    }
+    if (req.method === "POST" && url.pathname === "/routers") {
+      const b = await body();
+      const op = b.op === "remove" ? "remove" : b.op === "add" ? "add" : null;
+      const chain = b.chain === "evm" || b.chain === "solana" ? b.chain : null;
+      const address = String(b.address ?? "");
+      if (!op || !chain || !(chain === "evm" ? /^0x[0-9a-fA-F]{40}$/ : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/).test(address)) return json(400, { ok: false, reason: "bad_router", detail: "op add|remove, chain evm|solana, address" });
+      await this.d.robot.say(`${op === "add" ? "A new contract to trust" : "A contract to stop trusting"}. Check the address on my screen, then tap your PIN.`);
+      const r = await this.d.controller.setRouter(op, chain, address);
+      await this.d.robot.say(r.ok ? "Done." : "Nothing changed.");
+      return json(r.ok ? 200 : 400, r);
+    }
     // ── decoy wallet: a second rhythm opens it through /unlock; the owner funds it so it looks real ──
     if (req.method === "POST" && url.pathname === "/duress/set_pin") {
       await this.d.robot.say("Tap a second rhythm, different from your PIN. It opens the decoy wallet. Then tap it again.");

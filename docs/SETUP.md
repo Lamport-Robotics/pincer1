@@ -52,6 +52,19 @@ then on, tapping it where you would tap your PIN opens the decoy wallet, and not
 screen or the wire shows the difference. Skip with a 3-second hold; set it later with
 `POST /duress/set_pin`. The public addresses are printed on every start.
 
+Last come the **daily limits**. A new controller starts with all of them at zero, so nothing can leave until
+you accept some. The daemon proposes `DAILY_LIMIT_SOL`, `DAILY_LIMIT_ETH` and `DAILY_LIMIT_BTC` from
+`daemon.env` (2 SOL, 1 ETH and 0.05 BTC unless you change them) on two screens: SOL and BTC, then EVM. Read
+the numbers on the display and tap your PIN rhythm on each one. Missed it, or want other numbers later:
+
+```bash
+curl -XPOST localhost:7401/limits -d '{"sol":"5","btc":"0.1"}'   # then the PIN rhythm
+curl localhost:7401/limits                                          # limits and what was spent today
+```
+
+Before you put real money on it, send 0.01 SOL to a wallet of yours from the browser and compare what the
+display says with what you typed.
+
 ## 5. Pair the browser
 
 ```bash
@@ -66,8 +79,9 @@ signed on touch.
 
 ## 6. Daily use
 
-- **Approve**: listen, then touch the head. A long touch (3 s) is needed for amounts over the daily limit,
-  for policy changes, and for granting the overnight allowance.
+- **Approve**: listen, then touch the head. A long touch (3 s) allows one request over the daily limit (the
+  robot asks for it, then for the usual touch) and grants the overnight allowance. Changing a limit or the
+  allowed routers takes the PIN rhythm.
 - **Leave the room**: the robot locks. Come back, let it see you, tap your PIN rhythm to unlock.
 - **Duress**: say the duress word, or tap the duress rhythm instead of your PIN. The decoy wallet opens, the
   real one locks. The word also sends one alert to your phone when alerts are configured (ntfy, Telegram or a

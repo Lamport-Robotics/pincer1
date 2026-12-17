@@ -16,8 +16,8 @@ import * as bitcoin from "bitcoinjs-lib";
 import { CONTROLLER_CORE_PROGRAMS, parseMessage, looksLikeMessage, isRingKeyDerivation, checkSignMessage, bareTextOk, touchesPrivacyRings, ED25519_MSG_MAX } from "../tx/parse.js";
 import { controllerEvmDangers, looksLikeEvmTx, parseEvmTx } from "../chains/evm/parse.js";
 import { parseTypedData, typedDataDigest } from "../chains/evm/message.js";
-import { netOf, parsePsbt, type BtcNetwork } from "../chains/bitcoin/psbt.js";
-import type { Addresses, Allowance, AnyClaims, BtcClaims, Claims, ControllerClient, ControllerEvent, DenyReason, EvmClaims, Hello, IdentityConfig, IdentityStatus, InheritanceStatus, MsgClaims, PendingHook, Policy, PolicyChain, SignKind, UpdateBegin, UpdateReason, UpdateResult } from "./types.js";
+import { CONTROLLER_MAX_INPUTS, CONTROLLER_MAX_OUTPUTS, CONTROLLER_MAX_PSBT, isHighFee, netOf, parsePsbt, type BtcNetwork } from "../chains/bitcoin/psbt.js";
+import type { Addresses, Allowance, AnyClaims, BtcClaims, Claims, ControllerClient, ControllerEvent, DenyReason, EvmClaims, Hello, IdentityConfig, IdentityStatus, InheritanceStatus, Limits, MsgClaims, PendingHook, Policy, PolicyChain, PolicyResult, SignKind, UpdateBegin, UpdateReason, UpdateResult } from "./types.js";
 import { FW_CHUNK, FW_PAGE, checkImage } from "../firmware.js";
 import { JUPITER_V6, SYSTEM } from "../tx/known.js";
 import { EVM_ROUTERS } from "../swap/routers.js";
@@ -86,6 +86,7 @@ export class SimController implements ControllerClient {
   readonly routers = new Set<string>(EVM_ROUTERS.map((r) => r.toLowerCase()));
   readonly solRouters = new Set<string>([JUPITER_V6]);
   private elevatedLimit = 0n;
+  private elevatedChain: PolicyChain = "solana";
   private pend: Pending | null = null;
   /** Machine identity: null until the owner enables it with a long touch. Survives lock and duress (it is not a wallet). */
   private identity: IdentityConfig | null = null;
@@ -251,16 +252,18 @@ export class SimController implements ControllerClient {
     const ok = await this.waitTouch("init", "long_touch", 60_000);
     if (!ok) throw new Error("timeout");
     this.initialized = true;
+    Object.assign(this.policy, { daily_limit_lamports: "0", daily_limit_wei: "0", daily_limit_sats: "0" }); // as after a real init: the owner sets them
     // The real controller shows the 24 words on its own display; the sim has no display and no words to show.
     // The decoy's public addresses come back once so the owner can fund it.
     return { pubkey: this.publicKey, addresses: this.addresses, decoy_addresses: this.addressesOf(this.decoy) };
   }
 
-  /** Daily limit for a chain, honouring a pending elevation (which applies to the next signature, any chain). */
+  /** Daily limit for a chain, honouring a pending elevation (the next signature on that chain, no other). */
   private limitFor(chain: PolicyChain): bigint {
-    if (this.elevatedUntil > Date.now()) return this.elevatedLimit;
+    if (this.elevatedUntil > Date.now() && this.elevatedChain === chain) return this.elevatedLimit;
     return BigInt(chain === "solana" ? this.policy.daily_limit_lamports : chain === "evm" ? this.policy.daily_limit_wei ?? "0" : this.policy.daily_limit_sats ?? "0");
   }
+  private useElevation(chain: PolicyChain) { if (this.elevatedChain === chain) this.elevatedUntil = 0; }
   private spentFor(chain: PolicyChain): bigint { return BigInt(chain === "solana" ? this.policy.spent_today_lamports : chain === "evm" ? this.policy.spent_today_wei ?? "0" : this.policy.spent_today_sats ?? "0"); }
   private addSpent(chain: PolicyChain, n: bigint) {
     const v = (this.spentFor(chain) + n).toString();
@@ -317,10 +320,15 @@ export class SimController implements ControllerClient {
       // dest must match the claim
       if (lamportsOut > 0n && parsed.dest && parsed.dest !== claims.dest) return { ok: false, reason: "claims_mismatch" };
       // every token out needs a matching claim (mint, amount, dest)
+      // a plain transfer does not carry its mint, so it is matched by recipient, and the wire wants every claim to name one
+      if (claims.token_out.some((x) => !x.mint)) return { ok: false, reason: "claims_mismatch" };
+      const sum = (xs: { amount: bigint | string }[]) => xs.reduce((a, x) => a + BigInt(x.amount), 0n);
       for (const t of parsed.tokenOut) {
-        const c = claims.token_out.find((x) => (x.mint ?? "") === (t.mint ?? "") && (x.dest ?? "") === (t.dest ?? ""));
-        if (!c || t.amount > BigInt(c.amount)) return { ok: false, reason: "claims_mismatch" };
+        const same = (x: { mint?: string | null; dest?: string }) => (!t.mint || x.mint === t.mint) && (x.dest ?? "") === (t.dest ?? "");
+        const claimed = claims.token_out.filter(same);
+        if (!claimed.length || sum(parsed.tokenOut.filter((x) => !!x.mint === !!t.mint && same(x))) > sum(claimed)) return { ok: false, reason: "claims_mismatch" };
       }
+      if (sum(parsed.tokenOut) > sum(claims.token_out)) return { ok: false, reason: "claims_mismatch" };
       // 3. every program claimed
       if (!parsed.programs.every((p) => claims.programs.includes(p))) return { ok: false, reason: "claims_mismatch" };
       // 4. dangerous instructions must be declared; a program that is neither core nor a router counts as one
@@ -343,17 +351,25 @@ export class SimController implements ControllerClient {
       if (!ok) return { ok: false, reason: "timeout" };
     }
     this.addSpent("solana", lamportsOut);
-    this.elevatedUntil = 0;
+    this.useElevation("solana");
     return { ok: true, sig: nacl.sign.detached(bytes, kp.secretKey) };
   }
 
-  /** Owner adds a router to the controller's allowlist: 3-second touch (the real controller also asks for the PIN rhythm). */
-  async addRouter(address: string, ttlMs = 60_000): Promise<boolean> {
-    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) return false;
-    const ok = await this.waitTouch(`router${Date.now()}`, "long_touch", ttlMs);
-    if (!ok) return false;
-    this.routers.add(address.toLowerCase());
-    return true;
+  /** Owner adds (or removes) a router on the controller's own allowlist: PIN rhythm, full address on the display. */
+  async setRouter(op: "add" | "remove", chain: "solana" | "evm", address: string): Promise<PolicyResult> {
+    if (!(chain === "evm" ? /^0x[0-9a-fA-F]{40}$/ : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/).test(address)) return { ok: false, reason: "policy" };
+    const r = await this.pinGate("router");
+    if (!r.ok) return r;
+    const set = chain === "evm" ? this.routers : this.solRouters, key = chain === "evm" ? address.toLowerCase() : address;
+    if (op === "add") set.add(key); else set.delete(key);
+    return { ok: true };
+  }
+  /** Policy changes: refused before setup, without a PIN and while locked, then the rhythm. */
+  private async pinGate(id: string): Promise<PolicyResult> {
+    if (!this.initialized) return { ok: false, reason: "not_initialized" };
+    if (!this.pinSet) return { ok: false, reason: "pin_not_set" };
+    if (this.locked) return { ok: false, reason: "locked" };
+    return (await this.waitTouch(`${id}${Date.now()}`, "pin", 60_000)) ? { ok: true } : { ok: false, reason: "timeout" };
   }
 
   // ── EVM: PROTOCOL §1 checks (1)–(6) ──
@@ -388,7 +404,7 @@ export class SimController implements ControllerClient {
     const ok = await this.waitTouch(`e${Date.now()}`, "touch", ttlMs);
     if (!ok) return { ok: false, reason: "timeout" };
     this.addSpent("evm", parsed.value);
-    this.elevatedUntil = 0;
+    this.useElevation("evm");
     const digest = hexBytes(keccak256(("0x" + Buffer.from(bytes).toString("hex")) as Hex));
     return { ok: true, sig: sig65(digest, priv, parsed.type === "legacy") };
   }
@@ -425,23 +441,27 @@ export class SimController implements ControllerClient {
     if (claims.network !== this.btcNetwork) return { ok: false, reason: "claims_mismatch" };
     let parsed;
     try { parsed = parsePsbt(bytes, owner, this.btcNetwork); } catch { return { ok: false, reason: "policy" }; }
-    if (parsed.ownerInputs.length === 0 || parsed.inputsWithoutValue > 0 || parsed.feeSats < 0n) return { ok: false, reason: "claims_mismatch" };
+    // what btcpsbt.c refuses to read or to analyse: someone else's coin, a coin without witness_utxo, too much of anything
+    const raw = bitcoin.Psbt.fromBuffer(Buffer.from(bytes), { network: netOf(this.btcNetwork) });
+    if (bytes.length > CONTROLLER_MAX_PSBT || raw.data.inputs.length > CONTROLLER_MAX_INPUTS || raw.data.outputs.length > CONTROLLER_MAX_OUTPUTS) return { ok: false, reason: "policy" };
+    if (parsed.ownerInputs.length === 0 || parsed.foreignInputs > 0 || parsed.inputsWithoutValue > 0 || parsed.feeSats < 0n || raw.data.inputs.some((i) => !i.witnessUtxo)) return { ok: false, reason: "policy" };
+    if (parsed.outputs.some((o) => o.opReturn && o.value > 0)) return { ok: false, reason: "policy" };
     if (parsed.ownerInputs.length !== Number(claims.inputs)) return { ok: false, reason: "claims_mismatch" };
     // (2) non-change outputs ≤ claimed; destination as described
     if (parsed.satsOut > BigInt(claims.sats_out)) return { ok: false, reason: "claims_mismatch" };
     if ((parsed.dest ?? "") !== (claims.dest ?? "")) return { ok: false, reason: "claims_mismatch" };
     // (3) fee ≤ claimed
     if (parsed.feeSats > BigInt(claims.fee_sats)) return { ok: false, reason: "claims_mismatch" };
-    // (4)(5) unknown outputs and non-ALL sighash must be declared; so must a fee above 5%
+    // (4)(5) unknown outputs and non-ALL sighash must be declared; so must a high fee
     for (const d of parsed.dangers) if (!(claims.dangerous ?? []).includes(d.kind as BtcClaims["dangerous"][number])) return { ok: false, reason: "policy" };
-    if (parsed.satsOut > 0n && Number(parsed.feeSats) / Number(parsed.satsOut) > 0.05 && !(claims.dangerous ?? []).includes("high_fee")) return { ok: false, reason: "policy" };
+    if (isHighFee(parsed.feeSats, parsed.satsOut) && !(claims.dangerous ?? []).includes("high_fee")) return { ok: false, reason: "policy" };
     // (6) daily limit in sats
     if (this.spentFor("bitcoin") + parsed.satsOut > this.limitFor("bitcoin")) return { ok: false, reason: "over_daily_limit" };
 
     const ok = await this.waitTouch(`b${Date.now()}`, "touch", ttlMs);
     if (!ok) return { ok: false, reason: "timeout" };
     this.addSpent("bitcoin", parsed.satsOut);
-    this.elevatedUntil = 0;
+    this.useElevation("bitcoin");
     const psbt = bitcoin.Psbt.fromBuffer(Buffer.from(bytes), { network: netOf(this.btcNetwork) });
     const signer = { publicKey: Buffer.from(secp256k1.getPublicKey(priv, true)), sign: (hash: Buffer) => Buffer.from(secp256k1.sign(hash, priv, { lowS: true }).toCompactRawBytes()) };
     for (const i of parsed.ownerInputs) psbt.signInput(i.index, signer);
@@ -450,9 +470,10 @@ export class SimController implements ControllerClient {
 
   async setPin() { const ok = await this.waitTouch("pin", "pin", 60_000); if (ok) this.pinSet = true; return ok; }
 
-  async elevate(limit: bigint) {
+  async elevate(limit: bigint, chain: PolicyChain = "solana") {
+    if (this.locked) return false;
     const ok = await this.waitTouch(`e${Date.now()}`, "long_touch", 60_000);
-    if (ok) { this.elevatedLimit = limit; this.elevatedUntil = Date.now() + 120_000; }
+    if (ok) { this.elevatedChain = chain; this.elevatedLimit = limit; this.elevatedUntil = Date.now() + 120_000; }
     return ok;
   }
 
@@ -496,11 +517,13 @@ export class SimController implements ControllerClient {
     return { ok: true, addresses: this.addressesOf(this.decoy) };
   }
   async duress() { this.duressActive = true; this.allow = null; }
-  async setPolicy(dailyLimitLamports: bigint) { const ok = await this.waitTouch(`p${Date.now()}`, "long_touch", 60_000); if (ok) this.policy.daily_limit_lamports = dailyLimitLamports.toString(); return ok; }
-  async setChainPolicy(chain: Exclude<PolicyChain, "solana">, limit: bigint) {
-    const ok = await this.waitTouch(`p${Date.now()}`, "long_touch", 60_000);
-    if (ok) { if (chain === "evm") this.policy.daily_limit_wei = limit.toString(); else this.policy.daily_limit_sats = limit.toString(); }
-    return ok;
+  async setLimits(l: Limits): Promise<PolicyResult> {
+    const r = await this.pinGate("p");
+    if (!r.ok) return r;
+    if (l.lamports !== undefined) this.policy.daily_limit_lamports = l.lamports.toString();
+    if (l.wei !== undefined) this.policy.daily_limit_wei = l.wei.toString();
+    if (l.sats !== undefined) this.policy.daily_limit_sats = l.sats.toString();
+    return { ok: true };
   }
   // ── firmware update: same checks as the firmware's update.c, in memory. `apply` "reboots" the sim: the
   // staged version becomes `fw`, the partition flips, and the image is on trial until `commit`. ──

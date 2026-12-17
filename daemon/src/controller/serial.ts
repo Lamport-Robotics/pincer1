@@ -3,7 +3,8 @@
  * unsolicited events. See docs/PROTOCOL.md §1.
  */
 import { SerialPort } from "serialport";
-import type { Addresses, Allowance, AnyClaims, Claims, ControllerClient, ControllerEvent, DenyReason, Hello, IdentityConfig, IdentityStatus, InheritanceStatus, PolicyChain, SignKind, PendingHook, UpdateBegin, UpdateReason, UpdateResult } from "./types.js";
+import type { Addresses, Allowance, AnyClaims, Claims, ControllerClient, ControllerEvent, DenyReason, Hello, IdentityConfig, IdentityStatus, InheritanceStatus, Limits, PolicyChain, PolicyResult, SignKind, PendingHook, UpdateBegin, UpdateReason, UpdateResult } from "./types.js";
+import { limitRequests } from "./limits.js";
 
 type Waiter = { resolve: (m: any) => void; reject: (e: Error) => void; onPending?: PendingHook };
 
@@ -121,7 +122,11 @@ export class SerialController implements ControllerClient {
   }
   async inheritanceClear() { const m = await this.request<any>({ t: "inheritance_clear" }, undefined, 120_000); return !!m.ok; }
 
-  async elevate(limitLamports: bigint) { const m = await this.request<any>({ t: "elevate", limit_lamports: limitLamports.toString() }); return m.t === "elevated"; }
+  async elevate(limit: bigint, chain: PolicyChain = "solana") {
+    const field = chain === "solana" ? "limit_lamports" : chain === "evm" ? "limit_wei" : "limit_sats";
+    const m = await this.request<any>({ t: "elevate", [field]: limit.toString() });
+    return m.t === "elevated";
+  }
   async allowance(a: Omit<Allowance, "spent"> | { revoke: true }) {
     const m = await this.request<any>("revoke" in a ? { t: "allowance", revoke: true } : { t: "allowance", ...a });
     return !!m.ok;
@@ -131,11 +136,22 @@ export class SerialController implements ControllerClient {
   async duress() { await this.request({ t: "duress" }); }
   async setDuressPin() { const m = await this.request<any>({ t: "set_duress_pin" }, undefined, 180_000); return m.ok ? { ok: true as const } : { ok: false as const, reason: (m.reason ?? "policy") as DenyReason }; }
   async decoyAddresses() { const m = await this.request<any>({ t: "decoy_addresses" }, undefined, 120_000); return m.t === "decoy_addresses" && m.addresses ? { ok: true as const, addresses: m.addresses as Addresses } : { ok: false as const, reason: (m.reason ?? "policy") as DenyReason }; }
-  async setPolicy(dailyLimitLamports: bigint) { const m = await this.request<any>({ t: "policy", daily_limit_lamports: dailyLimitLamports.toString() }); return !!m.ok; }
-  async setChainPolicy(chain: Exclude<PolicyChain, "solana">, limit: bigint) {
-    const m = await this.request<any>(chain === "evm" ? { t: "policy", daily_limit_wei: limit.toString() } : { t: "policy", daily_limit_sats: limit.toString() });
-    return !!m.ok;
+  private async policy(fields: Record<string, unknown>): Promise<PolicyResult> {
+    const m = await this.request<any>({ t: "policy", ...fields });
+    return m.ok ? { ok: true } : { ok: false, reason: (m.reason ?? "policy") as DenyReason };
   }
+  async setLimits(l: Limits): Promise<PolicyResult> {
+    for (const part of limitRequests(l)) {
+      const r = await this.policy({
+        ...(part.lamports !== undefined && { daily_limit_lamports: part.lamports.toString() }),
+        ...(part.wei !== undefined && { daily_limit_wei: part.wei.toString() }),
+        ...(part.sats !== undefined && { daily_limit_sats: part.sats.toString() }),
+      });
+      if (!r.ok) return r;
+    }
+    return { ok: true };
+  }
+  async setRouter(op: "add" | "remove", chain: "solana" | "evm", address: string) { return this.policy({ [`${op}_router`]: { chain, address } }); }
   // ── firmware update (PROTOCOL §1 "update") ──
   private static upd(m: any): UpdateResult { return m.ok ? { ok: true } : { ok: false, reason: (m.reason ?? "state") as UpdateReason }; }
   async updateBegin(size: number, sha256Hex: string, version: string): Promise<UpdateBegin> {

@@ -69,10 +69,12 @@ describe("sim controller: EVM", () => {
     const lying = claimsFor(call, [E.CONTRACT]);
     expect(lying.dangerous).not.toContain("unknown_contract");
     expect(await s.sign("evm_tx", call, lying)).toEqual({ ok: false, reason: "policy" });
-    // the owner adds it on the controller with a long touch; from then on it is a router
-    expect(await s.addRouter(E.CONTRACT)).toBe(true);
+    // the owner adds it on the controller with the PIN rhythm; from then on it is a router
+    expect(await s.setRouter("add", "evm", E.CONTRACT)).toEqual({ ok: true });
     expect((await s.sign("evm_tx", call, lying)).ok).toBe(true);
-    expect(await s.addRouter("not-an-address")).toBe(false);
+    expect(await s.setRouter("remove", "evm", E.CONTRACT)).toEqual({ ok: true });
+    expect(await s.sign("evm_tx", call, lying)).toEqual({ ok: false, reason: "policy" });
+    expect(await s.setRouter("add", "evm", "not-an-address")).toEqual({ ok: false, reason: "policy" });
   });
   it("daily limit is counted per chain in wei and lifted by a long touch", async () => {
     const { s, claimsFor } = sim({ dailyLimitWei: E.ETH / 2n });
@@ -80,9 +82,13 @@ describe("sim controller: EVM", () => {
     expect((await s.sign("evm_tx", bytes, claimsFor(bytes))).ok).toBe(true);
     expect(await s.sign("evm_tx", bytes, claimsFor(bytes))).toEqual({ ok: false, reason: "over_daily_limit" });
     expect((await s.hello()).policy.spent_today_wei).toBe((E.ETH / 10n * 3n).toString());
-    expect(await s.elevate(5n * E.ETH)).toBe(true);
+    expect(await s.elevate(5n * E.ETH)).toBe(true); // solana: does nothing for this chain
+    expect(await s.sign("evm_tx", bytes, claimsFor(bytes))).toEqual({ ok: false, reason: "over_daily_limit" });
+    expect(await s.elevate(5n * E.ETH, "evm")).toBe(true);
     expect((await s.sign("evm_tx", bytes, claimsFor(bytes))).ok).toBe(true);
-    expect(await s.setChainPolicy("evm", 10n * E.ETH)).toBe(true);
+    expect(await s.setLimits({ wei: 10n * E.ETH })).toEqual({ ok: true });
+    await s.lock();
+    expect(await s.setLimits({ wei: 0n })).toEqual({ ok: false, reason: "locked" });
     expect((await s.hello()).policy.daily_limit_wei).toBe((10n * E.ETH).toString());
   });
   it("EIP-712: re-hashes the typed data and refuses a digest that does not match; EIP-191 refuses disguised transactions", async () => {

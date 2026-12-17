@@ -146,6 +146,8 @@ export type UpdateResult = { ok: true } | { ok: false; reason: UpdateReason };
  */
 export type SignKind = "tx" | "msg" | "evm_tx" | "evm_msg" | "btc_psbt" | "btc_msg" | "id_tx" | "id_msg";
 export type PolicyChain = "solana" | "evm" | "bitcoin";
+export interface Limits { lamports?: bigint; wei?: bigint; sats?: bigint }
+export type PolicyResult = { ok: true } | { ok: false; reason: DenyReason };
 
 export type DenyReason = "timeout" | "claims_mismatch" | "over_daily_limit" | "locked" | "policy" | "user" | "duress" | "not_initialized" | "busy" | "pin_not_set" | "wrong_pin" | "pin_mismatch" | "wiped";
 
@@ -163,14 +165,16 @@ export interface ControllerClient {
   setPin(): Promise<boolean>;
   /** `onPending` fires once the controller has parsed the request itself and is waiting for a touch; `parsed` is the controller's own reading (what its display shows). */
   sign(kind: SignKind, bytes: Uint8Array, claims: AnyClaims, ttlMs?: number, onPending?: PendingHook): Promise<{ ok: true; sig: Uint8Array } | { ok: false; reason: DenyReason }>;
-  elevate(limitLamports: bigint): Promise<boolean>;
+  /** Lifts one chain's daily limit to `limit` for the next touched request on it (two minutes, long touch). */
+  elevate(limit: bigint, chain?: PolicyChain): Promise<boolean>;
   allowance(a: Omit<Allowance, "spent"> | { revoke: true }): Promise<boolean>;
   lock(): Promise<void>;
   unlock(): Promise<boolean>;
   duress(): Promise<void>;
-  setPolicy(dailyLimitLamports: bigint): Promise<boolean>;
-  /** Per-chain daily limit (wei for evm, sats for bitcoin). Long touch, like setPolicy. */
-  setChainPolicy(chain: Exclude<PolicyChain, "solana">, limit: bigint): Promise<boolean>;
+  /** Daily limits; the ones not named stay as they are. The owner taps the PIN rhythm with the new numbers on the display. */
+  setLimits(l: Limits): Promise<PolicyResult>;
+  /** Trust one more contract or program, or stop trusting it. PIN rhythm, with the full address on the display. */
+  setRouter(op: "add" | "remove", chain: "solana" | "evm", address: string): Promise<PolicyResult>;
   time(unix: number): Promise<void>;
   /** Dead-man's switch: sign and store a durable-nonce tx on the controller; released only after inactivity. */
   inheritanceSet(bytes: Uint8Array, claims: Claims, cfg: { inactivityDays: number; warnDays: number[]; heir: string }): Promise<{ ok: true; sig: Uint8Array } | { ok: false; reason: DenyReason | "not_durable_nonce" }>;

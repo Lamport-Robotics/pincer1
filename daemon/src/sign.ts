@@ -14,6 +14,7 @@ import { type Explanation } from "./tx/explain.js";
 import { type RiskVerdict } from "./risk/filter.js";
 import { Intel } from "./risk/intel.js";
 import type { Addresses, ControllerClient, DenyReason, MsgClaims } from "./controller/types.js";
+import { limitOf } from "./controller/limits.js";
 import type { RobotLink } from "./presence/client.js";
 import type { Config } from "./config.js";
 import { log } from "./config.js";
@@ -53,7 +54,7 @@ export type SignOutcome =
   | { ok: false; reason: DenyCode; detail: string; parsed?: ParsedTx; explanation?: Explanation; risk?: RiskVerdict };
 
 export type ChainSignOutcome<P extends ChainParsed = ChainParsed> =
-  | { ok: true; signedTx: Uint8Array; parsed: P; explanation: Explanation; risk: RiskVerdict }
+  | { ok: true; signedTx: Uint8Array; /** Bitcoin: the PSBT with the controller's partial signatures. */ signedPsbt?: Uint8Array; parsed: P; explanation: Explanation; risk: RiskVerdict }
   | { ok: false; reason: DenyCode; detail: string; parsed?: P; explanation?: Explanation; risk?: RiskVerdict };
 
 export interface Explained { parsed: ParsedTx; explanation: Explanation; risk: RiskVerdict }
@@ -71,7 +72,7 @@ export function quoteUntrusted(s: string, max = 120): string {
 }
 const siteHost = (origin?: string) => (origin ? quoteUntrusted(origin.replace(/^https?:\/\//, ""), 60) : "");
 
-const DENY_WORDS: Record<string, string> = { timeout: "No touch. Not signed.", claims_mismatch: "The transaction doesn't match what I read. Not signing.", over_daily_limit: "That's over your daily limit. Hold your hand on me for three seconds to raise it.", locked: "I'm locked. Tap your PIN rhythm on my head to unlock first.", policy: "That transaction asks for something I won't do.", duress: "Not now.", user: "Cancelled.", not_initialized: "I don't have a key yet.", pin_not_set: "Set your PIN rhythm first.", busy: "One thing at a time.", wrong_pin: "That's not your rhythm.", wiped: "I've been wiped. Only the 24 words can bring the wallet back." };
+const DENY_WORDS: Record<string, string> = { timeout: "No touch. Not signed.", claims_mismatch: "The transaction doesn't match what I read. Not signing.", over_daily_limit: "That's over your daily limit. Not signed.", locked: "I'm locked. Tap your PIN rhythm on my head to unlock first.", policy: "That transaction asks for something I won't do.", duress: "Not now.", user: "Cancelled.", not_initialized: "I don't have a key yet.", pin_not_set: "Set your PIN rhythm first.", busy: "One thing at a time.", wrong_pin: "That's not your rhythm.", wiped: "I've been wiped. Only the 24 words can bring the wallet back." };
 
 export class Signer {
   readonly intel: Intel;
@@ -116,10 +117,28 @@ export class Signer {
     return chain === "solana" ? this.getOwner() : chain === "evm" ? a.evm ?? null : a.bitcoin ?? null;
   }
 
-  private dailyLimitFor(chain: ChainId): bigint {
+  /** The controller's own limit, since that is the one it enforces; the configured one when it does not answer. */
+  private async dailyLimitFor(chain: ChainId): Promise<bigint> {
+    const held = await this.heldLimit(chain);
+    if (held) return held.limit;
     if (chain === "solana") return this.cfg.dailyLimitLamports;
     if (chain === "evm") return this.cfg.dailyLimitWei ?? 10n ** 18n;
     return this.cfg.dailyLimitSats ?? 5_000_000n;
+  }
+
+  private async heldLimit(chain: ChainId) {
+    try { return limitOf((await this.controller.hello()).policy, chain); } catch { return null; }
+  }
+
+  /** Over the daily limit: the owner may lift it for this one request with a long touch, then touches to sign it. */
+  private async raiseForOne(chain: ChainId, out: bigint): Promise<boolean> {
+    const held = await this.heldLimit(chain);
+    if (!held) return false;
+    const coin = chain === "solana" ? "Solana" : chain === "evm" ? "Ethereum" : "Bitcoin";
+    await this.robot.say(`${held.limit === 0n ? `You haven't set a daily limit for ${coin} yet.` : "That's over your daily limit."} Hold your hand on me for three seconds to allow this one.`);
+    if (!(await this.controller.elevate(held.spent + out, chain).catch(() => false))) return false;
+    await this.robot.say("Now touch me to sign.");
+    return true;
   }
 
   /** The chain-generic read: parse, gather intel, explain, assess. Throws on parse errors. */
@@ -143,7 +162,7 @@ export class Signer {
     const explanation = adapter.explain(parsed, ctx);
     // the owner's hand-approved list is the only thing that makes a program "known"; signing once does not
     const knownPrograms = new Set((st.knownPrograms ?? []).map((p) => (chain === "evm" ? p.toLowerCase() : p)));
-    const risk = adapter.assess(parsed, { ...ctx, owner, originAllowlist: this.cfg.originAllowlist, dailyLimit: this.dailyLimitFor(chain), knownPrograms, routers: adapter.routers ?? new Set(), unlimitedApproveToRouters: !!st.unlimitedApproveToRouters });
+    const risk = adapter.assess(parsed, { ...ctx, owner, originAllowlist: this.cfg.originAllowlist, dailyLimit: await this.dailyLimitFor(chain), knownPrograms, routers: adapter.routers ?? new Set(), unlimitedApproveToRouters: !!st.unlimitedApproveToRouters });
     return { chain, owner, parsed, explanation, risk, signingBytes: adapter.signingBytes(bytes, parsed), adapter };
   }
 
@@ -225,7 +244,12 @@ export class Signer {
         if (req.source !== "agent") void this.robot.say("My screen shows a different amount than I just said. Trust the screen.");
       }
     };
-    const res = await this.controller.sign(adapter.signKind, ex.signingBytes, claims, this.touchTtlMs, onPending);
+    let res = await this.controller.sign(adapter.signKind, ex.signingBytes, claims, this.touchTtlMs, onPending);
+    if (!res.ok && res.reason === "over_daily_limit" && req.source !== "agent") {
+      // the controller counts a Solana priority fee against the limit too
+      const out = parsed.nativeOut + (req.chain === "solana" ? (parsed as unknown as SolanaParsed).tx.priorityLamports : 0n);
+      if (await this.raiseForOne(req.chain, out)) res = await this.controller.sign(adapter.signKind, ex.signingBytes, claims, this.touchTtlMs, onPending);
+    }
     if (!res.ok) {
       if (req.source !== "agent") await this.robot.say(DENY_WORDS[res.reason] ?? "Not signed.");
       return { ok: false, reason: res.reason, detail: res.reason, parsed, explanation, risk };
@@ -243,7 +267,7 @@ export class Signer {
     if (solTx && warden && req.source !== "agent") {
       try { recordConfirmed(warden.memory, solTx, Math.floor(Date.now() / 1000)); warden.save?.(); } catch (e) { log.warn("warden memory not saved", { err: String((e as Error).message ?? e) }); }
     }
-    return { ok: true, signedTx, parsed, explanation, risk };
+    return { ok: true, signedTx, ...(req.chain === "bitcoin" ? { signedPsbt: res.sig } : {}), parsed, explanation, risk };
   }
 
   /** Why this request needs two owners present, or null. Native thresholds per chain; tokens by switch (no oracle). */

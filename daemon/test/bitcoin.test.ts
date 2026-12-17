@@ -1,8 +1,13 @@
 /** Bitcoin adapter: PSBT build / parse / explain / risk against a fake Esplora, signed by the sim, finalised by the daemon. */
 import { describe, it, expect } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import WebSocket from "ws";
 import * as bitcoin from "bitcoinjs-lib";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { Connection } from "@solana/web3.js";
+import { ApiServer } from "../src/api/server.js";
 import { Esplora } from "../src/chains/bitcoin/esplora.js";
 import { buildPsbt, parsePsbt, finalisePsbt, estimateVsize } from "../src/chains/bitcoin/psbt.js";
 import { explainBtc, assessBtc } from "../src/chains/bitcoin/explain.js";
@@ -132,5 +137,65 @@ describe("Bitcoin pipeline through the sim controller", () => {
     const ok = await h.sim.sign("btc_psbt", new Uint8Array(pricey.psbt.toBuffer()), pc);
     expect(ok.ok).toBe(true);
     if (ok.ok) { const fin = finalisePsbt(ok.sig, "mainnet", (pk, m, s) => secp256k1.verify(s, m, pk)); expect(fin.txid).toHaveLength(64); }
+  });
+  it("a site's PSBT with whole previous transactions is slimmed to what the controller reads, and comes back signed", async () => {
+    const h = harness({ fee: { "3": 10 } });
+    const prev = new bitcoin.Transaction();
+    prev.addInput(Buffer.alloc(32, 1), 0);
+    prev.addOutput(bitcoin.address.toOutputScript(OTHER), 9_000);
+    prev.addOutput(bitcoin.address.toOutputScript(h.owner), 200_000);
+    const site = new bitcoin.Psbt();
+    site.addInput({ hash: prev.getId(), index: 1, nonWitnessUtxo: prev.toBuffer() });
+    site.addOutput({ address: DEST, value: 150_000 }).addOutput({ address: h.owner, value: 48_600 });
+    const bytes = new Uint8Array(site.toBuffer());
+    const slim = bitcoin.Psbt.fromBuffer(Buffer.from((await h.btc.parse(bytes, { owner: h.owner })).controllerPsbt));
+    expect(slim.data.inputs[0].witnessUtxo?.value).toBe(200_000); expect(slim.data.inputs[0].nonWitnessUtxo).toBeUndefined();
+    const r = await h.signer.signChain({ chain: "bitcoin", bytes, source: "extension" });
+    expect(r.ok).toBe(true); if (!r.ok) return;
+    expect(bitcoin.Psbt.fromBuffer(Buffer.from(r.signedPsbt!)).data.inputs[0].partialSig).toHaveLength(1);
+    // a previous transaction that is not the one being spent proves nothing about the coin
+    const lie = bitcoin.Psbt.fromBuffer(Buffer.from(bytes));
+    const fake = prev.clone(); fake.outs[1].value = 900_000;
+    lie.data.inputs[0].nonWitnessUtxo = fake.toBuffer();
+    expect((await h.btc.parse(new Uint8Array(lie.toBuffer()), { owner: h.owner })).inputsWithoutValue).toBe(1);
+  });
+  it("what the controller would refuse is said before the touch: other people's coins, more than eight at once", async () => {
+    const h = harness();
+    const r = buildPsbt({ network: "mainnet", owner: h.owner, dest: DEST, amountSats: 50_000n, utxos: [utxo(200_000, 1)], feeRate: 5 });
+    r.psbt.addInput({ hash: "22".repeat(32), index: 0, witnessUtxo: { script: bitcoin.address.toOutputScript(OTHER), value: 70_000 } });
+    const joined = new Uint8Array(r.psbt.toBuffer());
+    const s = await h.signer.signChain({ chain: "bitcoin", bytes: joined, source: "extension" });
+    expect(s).toMatchObject({ ok: false, reason: "blocked" }); expect((s as any).risk.reasons.join(" ")).toMatch(/only signs when every coin is yours/);
+    expect(await h.sim.sign("btc_psbt", joined, h.btc.claims(await h.btc.parse(joined, { owner: h.owner })))).toEqual({ ok: false, reason: "policy" });
+    const many = Array.from({ length: 12 }, (_, i) => utxo(20_000, i + 1));
+    expect(() => buildPsbt({ network: "mainnet", owner: h.owner, dest: DEST, amountSats: 170_000n, utxos: many, feeRate: 2 })).toThrow(/more than 8 of your coins/);
+    expect(buildPsbt({ network: "mainnet", owner: h.owner, dest: DEST, amountSats: 100_000n, utxos: many, feeRate: 2 }).inputs.length).toBeLessThanOrEqual(8);
+  });
+});
+
+describe("extension protocol: bitcoin", () => {
+  it("answers with the signed PSBT, and with the raw transaction unless the site only wants the PSBT", async () => {
+    const h = harness({ fee: { "3": 10 } });
+    const api = new ApiServer({ signer: h.signer, controller: h.sim, robot: h.robot, agent: null, getOwner: () => h.sim.publicKey, dataDir: mkdtempSync(join(tmpdir(), "pincer-")), bind: "127.0.0.1", port: 0 });
+    await api.listen();
+    const ws = new WebSocket(`ws://127.0.0.1:${(api.address as any).port}`);
+    const queue: any[] = []; const waiters: ((m: any) => void)[] = [];
+    ws.on("message", (r) => { const m = JSON.parse(r.toString()); const w = waiters.shift(); w ? w(m) : queue.push(m); });
+    const next = () => new Promise<any>((res) => (queue.length ? res(queue.shift()) : waiters.push(res)));
+    await new Promise<void>((r) => ws.on("open", () => r()));
+    try {
+      ws.send(JSON.stringify({ t: "pair", code: await api.newPairingCode() }));
+      ws.send(JSON.stringify({ t: "connect", token: (await next()).token, origin: "https://magiceden.io" }));
+      expect((await next()).t).toBe("connected");
+      const psbt = Buffer.from((await h.btc.buildPayment(h.owner, DEST, 60_000n)).psbt).toString("base64");
+      for (const finalize of [true, false]) {
+        ws.send(JSON.stringify({ t: "signTransaction", id: "b1", chain: "bitcoin", psbt, finalize, origin: "https://magiceden.io" }));
+        expect(await next()).toMatchObject({ t: "explain", id: "b1", chain: "bitcoin" });
+        const signed = await next();
+        expect(signed).toMatchObject({ t: "signed", id: "b1", chain: "bitcoin" });
+        expect(bitcoin.Psbt.fromBase64(signed.psbt).data.inputs[0].partialSig).toHaveLength(1);
+        if (finalize) expect(bitcoin.Transaction.fromHex(signed.tx).getId()).toBe(signed.txid); else expect(signed.tx).toBeUndefined();
+      }
+    } finally { ws.close(); await api.close(); }
   });
 });

@@ -212,13 +212,16 @@ Controller-side checks before touch is even requested:
 
 1. The message's fee payer / first signer equals the controller's public key.
 2. `parsed.lamports_out` (sum of System `transfer` / `transferWithSeed` / `createAccount` lamports leaving
-   the owner) ≤ `claims.lamports_out`, and when it is > 0 the parsed destination (the first transfer's
+   the owner) ≤ `claims.lamports_out`, and when it is > 0 the parsed destination (the lamports'
    recipient) **equals** `claims.dest`. Every SPL `transfer` / `transferChecked` from the owner's token
    accounts must be covered by a `claims.token_out` entry: amount ≤ the claimed amount for that mint and
-   the recipient token account equal to the entry's `dest` (`transferChecked` names the mint; a plain
-   `transfer` is bounded by the claimed total and still needs its recipient named). A recipient the daemon
-   did not name is `claims_mismatch`. A message that sends SOL to more than one recipient is refused
-   outright (`claims_mismatch`): the display shows one recipient, so it never signs for two.
+   that recipient token account (the entry's `dest`). `transferChecked` names the mint. A plain `transfer`
+   does not: the controller matches it by recipient, bounds it by the claimed total and shows `mint unknown`
+   with the account it leaves; the daemon looks the mint up from that account, because every claim must
+   name one, and refuses when it cannot. A recipient the daemon did not name is `claims_mismatch`. A message
+   that sends SOL to more than one recipient is refused outright (`claims_mismatch`): the display shows one
+   SOL recipient, so it never signs for two. Tokens do not count towards that rule: up to eight transfers
+   are listed one by one, each with its own mint and recipient, next to the SOL if there is any.
 3. Every program id in the message is in `claims.programs`.
 4. If the message contains `SetAuthority`, `Approve`, `CloseAccount` or `Assign` affecting an owner-owned
    account, `claims` must list it under `dangerous:[…]`; otherwise `denied:policy`. A program that is
@@ -288,12 +291,16 @@ The signature is 65 bytes `r‖s‖v` (base64 in `sig`), low-s; `v` = 27/28 for 
 into `chainId·2+35+recid`) and 0/1 for typed transactions; the daemon assembles the signed RLP.
 
 **Bitcoin** — `kind:"btc_psbt"`, `bytes` = a BIP-174 PSBT (v0; PSBTv2 refused; ≤ 8 inputs, ≤ 8 outputs,
-≤ 4096 bytes). Parsed on-device: every input the owner's key spends (`bip32_derivation` naming the
-controller's key at `84'/0'/0'/0/0` **and** a `witness_utxo` paying `0014‖hash160(key)`), every output,
+≤ 4096 bytes). Parsed on-device: every input the owner's key spends (a `witness_utxo` paying
+`0014‖hash160(key)`; `bip32_derivation` is optional, since a site does not know it, but one that names
+another key or another path than `84'/0'/0'/0/0` is refused), every output,
 change = an output back to the controller's own address (the only key the chip holds; an output on a
 `1/i` path would be unspendable there, so it counts as leaving and is shown), fee = inputs − outputs. A PSBT with an input the owner's key
 does not control is refused (`denied:policy`): the controller does not co-sign into transactions it cannot
-account for.
+account for. An `OP_RETURN` output of up to 80 bytes that carries no coins is a memo: it is neither change nor
+a destination, and the display reads it out whole (a swap's instructions live there); one that carries coins
+is refused. The daemon turns a site's `non_witness_utxo` into the `witness_utxo` the controller reads, after
+checking that it is the transaction being spent, and leaves the previous transactions out.
 
 ```json
 "claims":{"network":"mainnet","sats_out":"150000","dest":"bc1q…","fee_sats":"2100","inputs":2,
@@ -475,7 +482,8 @@ slot is active, like every other owner-authority request.
 
 Any subset of the three limits and/or one router change (at least one field); limits not named are left
 alone. Policy changes need the PIN rhythm (they used to need a long touch). All three limits start at 0
-after `init`: nothing leaves on a chain until its limit is set. The spend counters of all chains reset
+after `init`: nothing leaves on a chain until its limit is set. The PIN screen lists every limit the request
+names (firmware 0.5.0 had room for two and left the third out, so the daemon never sends three at once). The spend counters of all chains reset
 together at the day rollover (see `time`). Router changes: up to 8 owner entries beside the built-in set
 (`hello.routers`), persisted in the controller's flash; the display shows the chain and the full address
 while the rhythm is tapped and again after the change; built-in entries cannot be removed.
@@ -896,6 +904,9 @@ The `origin` is always the content-script port's origin, never page-supplied, as
 ```
 GET  /status            → {pubkey, controller:{fw,se050,locked,policy}, presence, agent}
 POST /explain {tx}      → {summary, risk, reasons, parsed}
+GET  /limits            → {sol:{limit, spent_today}, eth:{…}, btc:{…}}   decimal amounts, as the controller holds them
+POST /limits            → {sol?, eth?, btc?} decimal strings; the new numbers on the display, then the PIN rhythm: {ok, limits} | 400 {ok:false, reason, limits}
+POST /routers           → {op:"add"|"remove", chain:"solana"|"evm", address}; PIN rhythm
 GET  /agent             → {budget, open, pnl, report}
 POST /agent/budget      → {lamports}
 GET  /agent/report      → the last morning report
