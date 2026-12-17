@@ -167,8 +167,7 @@ export function parsePsbt(bytes: Uint8Array, owner: string, network: BtcNetwork)
   const outSum = outputs.reduce((a, o) => a + BigInt(o.value), 0n);
   const changeSats = outputs.filter((o) => o.isChange).reduce((a, o) => a + BigInt(o.value), 0n);
   const satsOut = paying.reduce((a, o) => a + BigInt(o.value), 0n);
-  const best = [...paying].sort((a, b) => b.value - a.value)[0];
-  const dest = best?.address ?? null;
+  const dest = paying[0]?.address ?? null; // the first one, which is the one the controller shows
   if (paying.length > 1) dangers.push({ kind: "unknown_change", detail: `pays ${paying.length} different addresses; I can only account for one destination and your change` });
   if (paying.some((o) => !o.address)) dangers.push({ kind: "unknown_change", detail: "pays to a script I cannot turn into an address" });
   if (inputsWithoutValue > 0) dangers.push({ kind: "unknown_change", detail: `${inputsWithoutValue} input${inputsWithoutValue > 1 ? "s" : ""} carry no value, so I cannot compute the fee` });
