@@ -156,7 +156,7 @@ static void test_format(void)
     h.fw = PROTO_FW_VERSION; h.se050 = true; h.initialized = true; h.pubkey = key; h.daily_limit = 2000000000ull; h.day = 20395; h.pin_set = true;
     n = proto_fmt_hello(out, sizeof out, &h);
     CHECK(n > 0 && out[n - 1] == '\n');
-    CHECK_STR(out, "{\"t\":\"hello\",\"fw\":\"0.5.0\",\"se050\":true,\"initialized\":true,\"pubkey\":\"11111111111111111111111111111111\","
+    CHECK_STR(out, "{\"t\":\"hello\",\"fw\":\"0.5.1\",\"se050\":true,\"initialized\":true,\"pubkey\":\"11111111111111111111111111111111\","
                    "\"addresses\":{\"solana\":\"11111111111111111111111111111111\",\"evm\":null,\"bitcoin\":null},\"locked\":false,"
                    "\"policy\":{\"daily_limit_lamports\":\"2000000000\",\"spent_today_lamports\":\"0\",\"day\":20395,"
                    "\"daily_limit_wei\":\"0\",\"spent_today_wei\":\"0\",\"daily_limit_sats\":\"0\",\"spent_today_sats\":\"0\"},"

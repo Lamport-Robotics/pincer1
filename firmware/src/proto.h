@@ -16,7 +16,7 @@
 #define PROTO_LINE_MAX 8192
 #define PROTO_ID_MAX CONSENT_ID_MAX
 #define PROTO_MAX_BYTES 4096 /* >= SOLMSG_MAX_BYTES, EVMTX_MAX_BYTES, BTCPSBT_MAX_BYTES; each parser re-checks its own bound */
-#define PROTO_FW_VERSION "0.5.0"
+#define PROTO_FW_VERSION "0.5.1"
 
 typedef enum {
     PROTO_KIND_TX = 0,   /* Solana message */

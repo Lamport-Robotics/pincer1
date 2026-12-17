@@ -127,6 +127,13 @@ if(BUILD_HOST_TESTS)
     target_compile_options(test_secrets PRIVATE -Wall -Wextra -Wno-unused-function)
     add_test(NAME secrets COMMAND test_secrets)
 
+    # main.c itself, against a host stand-in for the pico-sdk: a JSON line in, the display page and the signature out.
+    add_executable(test_main test/test_main.c src/secrets.c)
+    target_link_libraries(test_main pincer_core)
+    target_include_directories(test_main PRIVATE test test/pico_host)
+    target_compile_options(test_main PRIVATE -Wall -Wextra -Wno-unused-function)
+    add_test(NAME main COMMAND test_main)
+
     if(BUILD_FUZZERS)
         add_executable(fuzz_parsers fuzz/fuzz_parsers.c)
         target_link_libraries(fuzz_parsers pincer_core)

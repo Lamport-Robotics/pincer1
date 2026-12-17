@@ -431,9 +431,12 @@ static void persist(void)
     if (g_consent.ih_dirty) persist_inh();
 }
 
+/* The slot alone: while a request is being handled its parse lives in g_scratch, and the screen is drawn from it. */
+static void clear_pending_slot(void) { secure_zero(&g_pending_sign, sizeof g_pending_sign); }
+
 static void clear_pending_sign(void)
 {
-    secure_zero(&g_pending_sign, sizeof g_pending_sign);
+    clear_pending_slot();
     secure_zero(&g_scratch, sizeof g_scratch);
 }
 
@@ -642,14 +645,18 @@ static void ui_pending_prompt(uint8_t taps)
             dots[o] = 0;
             tui_page_add(&pg, TUI_TEXT, taps ? dots : "PIN: tap your rhythm"); /* one dot per tap, never the gaps */
         } else {
-            if (pr->has_sol) fmt_limit(l1, sizeof l1, "SOL/day", pr->sol, 9, "SOL");
-            if (pr->has_sats) fmt_limit(pr->has_sol ? l2 : l1, PROMPT_LINE, "BTC/day", pr->sats, 8, "BTC");
+            char l3[PROMPT_LINE];
+            const char *lines[3];
+            uint8_t n = 0;
+            if (pr->has_sol) { fmt_limit(l1, sizeof l1, "SOL/day", pr->sol, 9, "SOL"); lines[n++] = l1; }
+            if (pr->has_sats) { fmt_limit(l2, sizeof l2, "BTC/day", pr->sats, 8, "BTC"); lines[n++] = l2; }
             if (pr->has_wei) {
                 char amt[U256_DEC_MAX + 2];
                 tui_fmt_units_u256(&pr->wei, 18, amt, sizeof amt);
-                snprintf(l1[0] ? l2 : l1, PROMPT_LINE, "EVM/day %.80s ETH", amt);
+                snprintf(l3, sizeof l3, "EVM/day %.80s ETH", amt);
+                lines[n++] = l3;
             }
-            tui_build_pin("POLICY", l1[0] ? l1 : NULL, l2[0] ? l2 : NULL, taps, false, &pg);
+            tui_build_limits(lines, n, taps, &pg);
         }
         tui_render(&g_display, &pg, TUI_FOOT_PIN, 1, 1, false);
         break;
@@ -1108,9 +1115,9 @@ static bool looks_like_any_tx(const uint8_t *bytes, size_t len)
     return solmsg_looks_like_message(bytes, len) || evmtx_looks_like_tx(bytes, len) || btcpsbt_looks_like_psbt(bytes, len);
 }
 
+/* The caller has cleared the slot: a PSBT is parsed straight into it before this runs. */
 static void stash_pending(const proto_req_t *r)
 {
-    clear_pending_sign();
     g_pending_sign.kind = r->sign.kind;
     memcpy(g_pending_sign.bytes, r->sign.bytes, r->sign.len);
     g_pending_sign.len = r->sign.len;
@@ -1185,6 +1192,7 @@ static void handle_sign(const proto_req_t *r, uint32_t now)
         uint8_t pub33[33];
         btcpsbt_t *p = &g_pending_sign.btc; /* large: parse straight into the static slot */
         if (!owner_btc_pkh() || !owner_btc_pub33(pub33)) { send_denied(r->id, "not_initialized"); return; }
+        clear_pending_sign();
         if (btcpsbt_parse(r->sign.bytes, r->sign.len, p) != BTCPSBT_OK ||
             btcpsbt_analyze(p, pub33) != BTCPSBT_OK) {
             clear_pending_sign();
@@ -1228,14 +1236,8 @@ static void handle_sign(const proto_req_t *r, uint32_t now)
     }
     if (res == CONSENT_R_DENIED) { clear_pending_sign(); send_denied_shown(r->id, consent_reason_str(why)); return; }
 
-    if (r->sign.kind == PROTO_KIND_BTC_PSBT) {
-        /* the parsed PSBT is already in place; keep it, stash the bytes around it */
-        btcpsbt_t keep = g_pending_sign.btc;
-        stash_pending(r);
-        g_pending_sign.btc = keep;
-    } else {
-        stash_pending(r);
-    }
+    if (r->sign.kind != PROTO_KIND_BTC_PSBT) clear_pending_slot(); /* a parsed PSBT is already in the slot */
+    stash_pending(r);
     if (have_parsed) { g_pending_sign.parsed = *parsed; g_pending_sign.has_parsed = true; }
     if (r->sign.kind == PROTO_KIND_EVM_MSG || r->sign.kind == PROTO_KIND_BTC_MSG) memcpy(g_pending_sign.digest, digest, 32);
 
@@ -1317,7 +1319,7 @@ static void handle_inheritance_set(const proto_req_t *r, uint32_t now)
         res = consent_begin_inheritance_set(&g_consent, r->id, &req, durable, now, &why);
     }
     if (res != CONSENT_R_PENDING) { send_denied_shown(r->id, consent_reason_str(why)); return; }
-    clear_pending_sign();
+    clear_pending_slot();
     memcpy(g_pending_sign.bytes, r->sign.bytes, r->sign.len);
     g_pending_sign.len = r->sign.len;
     g_pending_sign.valid = true;
