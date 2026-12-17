@@ -262,7 +262,7 @@ static void test_routers_round_trip(void)
 {
     storage_t s;
     storage_data_t d, back;
-    uint8_t thor[20];
+    uint8_t thor[32] = {0}; /* room for the longer address kind: the Solana lookup below reads 32 */
     memset(thor, 0x7c, 20);
     memset(g_flash, 0xff, sizeof g_flash);
     init_keyed(&s);
