@@ -197,7 +197,8 @@ typedef struct {
 
     bool have_time;
     uint64_t unix_at_sync;
-    uint32_t ms_at_sync;
+    uint32_t ms_at_sync;   /* start of the running day below, not of the sync itself once a day has passed */
+    uint32_t days_since_sync; /* whole days folded in by consent_tick: the 32-bit millisecond clock wraps after 49.7 */
 
     struct {
         consent_op_t op;

@@ -679,6 +679,30 @@ static void test_allowance_expiry(void)
     }
 }
 
+/* the 32-bit millisecond clock wraps after 49.7 days: the time of day must not go back with it */
+static void test_clock_past_the_wrap(void)
+{
+    consent_t c;
+    consent_persist_t p;
+    consent_action_t a;
+    uint64_t now = 0;
+    uint32_t h, ms = 4000000000u; /* a sync shortly before the counter wraps */
+    memset(&p, 0, sizeof p);
+    p.initialized = true; p.pin_set = true;
+    consent_init(&c, &p, ms);
+    consent_set_time(&c, T0, ms);
+    for (h = 1; h <= 120 * 24; h++) {
+        consent_tick(&c, ms + h * 3600000u, &a);
+        CHECK(consent_now_unix(&c, ms + h * 3600000u, &now));
+        if (now != T0 + (uint64_t)h * 3600u) break;
+    }
+    CHECK_U64(now, T0 + 120ull * 86400u);
+    /* a new sync starts the count again */
+    consent_set_time(&c, T0 + 120ull * 86400u + 5, ms + h * 3600000u);
+    CHECK(consent_now_unix(&c, ms + h * 3600000u + 2000u, &now));
+    CHECK_U64(now, T0 + 120ull * 86400u + 7);
+}
+
 static void test_allowance_revoke_lock_duress(void)
 {
     consent_t c;
@@ -1227,6 +1251,7 @@ int main(void)
     RUN(test_allowance_program_outside_needs_touch);
     RUN(test_allowance_cumulative_exhaustion);
     RUN(test_allowance_expiry);
+    RUN(test_clock_past_the_wrap);
     RUN(test_allowance_revoke_lock_duress);
     RUN(test_set_pin_flow);
     RUN(test_unlock_wrong_pin_and_wipe);

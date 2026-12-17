@@ -168,7 +168,7 @@ bool consent_inheritance_warning(consent_t *c, uint32_t *days_left)
 bool consent_now_unix(const consent_t *c, uint32_t now_ms, uint64_t *out)
 {
     if (!c->have_time) return false;
-    *out = c->unix_at_sync + (uint64_t)(uint32_t)(now_ms - c->ms_at_sync) / 1000u;
+    *out = c->unix_at_sync + (uint64_t)c->days_since_sync * SECONDS_PER_DAY + (uint64_t)(uint32_t)(now_ms - c->ms_at_sync) / 1000u;
     return true;
 }
 
@@ -194,6 +194,7 @@ consent_time_result_t consent_set_time(consent_t *c, uint64_t unix_now, uint32_t
     c->have_time = true;
     c->unix_at_sync = unix_now;
     c->ms_at_sync = now_ms;
+    c->days_since_sync = 0;
     if (unix_now >= u64_sat_add(c->p.last_unix, CONSENT_TIME_PERSIST_S)) { c->p.last_unix = unix_now; c->dirty = true; }
     if (c->p.day == 0) {
         c->p.day = day; /* first time ever: nothing to reset */
@@ -234,6 +235,10 @@ bool consent_tick(consent_t *c, uint32_t now_ms, consent_action_t *out)
 {
     uint64_t now;
     advance_uptime(c, now_ms);
+    while (c->have_time && (uint32_t)(now_ms - c->ms_at_sync) >= SECONDS_PER_DAY * 1000u) {
+        c->ms_at_sync += SECONDS_PER_DAY * 1000u;
+        c->days_since_sync++;
+    }
     if (c->elevate.active && time_reached(now_ms, c->elevate.until_ms)) clear_elevate(c);
     if (c->p.allowance.active && consent_now_unix(c, now_ms, &now) && now >= c->p.allowance.until_unix)
         clear_allowance(c);
