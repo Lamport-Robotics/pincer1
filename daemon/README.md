@@ -42,7 +42,7 @@ See `.env.example`. Multi-chain additions: `EVM_RPC_<chainId>`, `ETHERSCAN_API_K
 `EVM_ROUTER_ALLOWLIST`, `BTC_NETWORK`, `BTC_ESPLORA_URL`, `BTC_MAX_FEE_RATE`, `BTC_FEE_TARGET_BLOCKS`,
 `DAILY_LIMIT_BTC`, `ONEINCH_API_KEY`, `ZEROX_API_KEY`, `THORNODE_URL`, `THORNODE_URL_2`, `SWAP_MAX_SLIPPAGE_BPS`.
 
-Pinned: `viem 2.57.4`, `bitcoinjs-lib 6.1.7`, `@noble/curves 1.9.7` (sim signing and signature verification only; the daemon never signs).
+Pinned: `viem 2.57.4`, `bitcoinjs-lib 6.1.8`, `@noble/curves 1.9.7` (sim signing and signature verification only; the daemon never signs).
 
 ## What happens on `signTransaction`
 
