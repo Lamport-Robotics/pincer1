@@ -151,7 +151,11 @@ static void test_solana_screens(void)
     tui_short_b58(ATA, sh, sizeof sh); { char l[40]; snprintf(l, sizeof l, " to %s", sh); CHECK_STR(line(&d, 0, 3), l); }
     s.token_out[0].has_mint = false; s.token_out[0].has_dest = false;
     tui_build_sign(&r, &d);
-    CHECK_STR(line(&d, 0, 2), " mint unknown"); CHECK_STR(line(&d, 0, 3), " burn");
+    CHECK_STR(line(&d, 0, 2), " mint unknown"); CHECK(has_line(&d, " from 111111" ELL "111111")); CHECK(has_line(&d, " burn"));
+    /* eight plain transfers, five lines each, still fit */
+    { int i; s.n_token_out = 8; for (i = 0; i < 8; i++) { s.token_out[i].has_dest = true; s.token_out[i].amount = UINT64_MAX; } }
+    tui_build_sign(&r, &d);
+    CHECK(!d.truncated);
     /* eight token moves paginate and never truncate */
     { int i; s.n_token_out = 8; for (i = 0; i < 8; i++) { s.token_out[i].has_mint = true; s.token_out[i].has_dest = true; s.token_out[i].amount = (uint64_t)i; } }
     tui_build_sign(&r, &d);
@@ -431,6 +435,17 @@ static void test_idle_pin_notice_router(void)
     CHECK_STR(pg.l[3].text, "");
     tui_build_pin("X", NULL, NULL, 40, false, &pg); /* capped at 10 dots, never overflows the line */
     CHECK_EQ(display_text_cells(pg.l[2].text) <= 16, 1);
+    /* a limit change lists every limit it sets, with the dots still on the page */
+    {
+        const char *three[3] = {"SOL/day 2 SOL", "BTC/day 0.05 BTC", "EVM/day 1 ETH"};
+        tui_build_limits(three, 3, 4, &pg);
+        CHECK_EQ(pg.n_lines, 5);
+        CHECK_STR(pg.l[0].text, "PIN " DOT " DAILY LIMITS");
+        CHECK_STR(pg.l[1].text, three[0]); CHECK_STR(pg.l[2].text, three[1]); CHECK_STR(pg.l[3].text, three[2]);
+        CHECK_EQ(pg.l[4].style, TUI_BIG); CHECK_STR(pg.l[4].text, "* * * * ");
+        tui_build_limits(three, 2, 1, &pg);
+        CHECK_STR(pg.l[2].text, three[1]); CHECK_STR(pg.l[3].text, "tap your rhythm"); CHECK_STR(pg.l[4].text, "* ");
+    }
     /* notices and prompts */
     tui_build_notice("DENIED", "claims_mismatch", NULL, &pg);
     CHECK_STR(pg.l[0].text, "DENIED"); CHECK_EQ(pg.l[1].style, TUI_BIG); CHECK_STR(pg.l[1].text, "claims_mismatch");

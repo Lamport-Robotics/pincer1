@@ -192,7 +192,8 @@ static void test_spl_transfer_checked(void)
     CHECK_MEM(s.token_out[0].mint, MINT, 32);
     CHECK_MEM(s.token_out[0].source, SRC_ATA, 32);
     CHECK_U64(s.token_out[0].amount, 1000000);
-    CHECK(s.has_dest); CHECK_MEM(s.dest, DST_ATA, 32);
+    CHECK(s.token_out[0].has_dest); CHECK_MEM(s.token_out[0].dest, DST_ATA, 32);
+    CHECK(!s.has_dest); /* no lamports leave: the token's recipient lives with the token */
     CHECK_EQ(s.n_programs, 1); CHECK_MEM(s.programs[0], SOLMSG_TOKEN_PROGRAM, 32);
     CHECK_EQ(s.dangerous, 0);
     /* Token-2022 plain transfer (no mint) + burn */
@@ -210,6 +211,21 @@ static void test_spl_transfer_checked(void)
         CHECK(!s.token_out[0].has_mint); CHECK_U64(s.token_out[0].amount, 42);
         CHECK(s.token_out[1].has_mint); CHECK_U64(s.token_out[1].amount, 7);
         CHECK_MEM(s.programs[0], SOLMSG_TOKEN2022_PROGRAM, 32);
+    }
+    /* SOL and a token in one transaction: two recipients of two different things, each named on its own */
+    {
+        uint8_t ks[6][32], at[4] = {1, 2, 3, 0}, as[2] = {0, 3}, dt[64], ds[64];
+        memcpy(ks[0], OWNER, 32); memcpy(ks[1], SRC_ATA, 32); memcpy(ks[2], MINT, 32);
+        memcpy(ks[3], DST_ATA, 32); memcpy(ks[4], SOLMSG_TOKEN_PROGRAM, 32); memcpy(ks[5], SOLMSG_SYSTEM_PROGRAM, 32);
+        as[1] = 2; /* the lamports go somewhere else than the token */
+        mb_begin(&m, -1, 1, 0, 3, ks, 6); mb_n_ix(&m, 2);
+        mb_ix(&m, 5, as, 2, ds, ix_sys_transfer(ds, 5000));
+        mb_ix(&m, 4, at, 4, dt, ix_tok_transfer_checked(dt, 9, 6));
+        CHECK_EQ(solmsg_parse(m.buf, m.len, &p), SOLMSG_OK);
+        solmsg_analyze(&p, OWNER, &s);
+        CHECK(!s.multi_dest);
+        CHECK_U64(s.lamports_out, 5000); CHECK_MEM(s.dest, MINT, 32);
+        CHECK_EQ(s.n_token_out, 1); CHECK_MEM(s.token_out[0].dest, DST_ATA, 32);
     }
     /* transfer authorised by someone else: not counted */
     {

@@ -187,6 +187,10 @@ static void test_check2_token_dest(void)
     c.n_token_out = 2; c.token_out[1] = c.token_out[0]; memcpy(c.token_out[1].dest, ATA2, 32); c.token_out[1].amount = 1; c.token_out[0].amount = 1000;
     CHECK_EQ(CHK(&s, &c), POLICY_OK);
     /* a burn has no recipient and needs none */
+    /* the amounts may not trade places between the two recipients */
+    s.token_out[0].amount = 1; s.token_out[1].amount = 1000;
+    CHECK_EQ(CHK(&s, &c), POLICY_TOKEN);
+    s.token_out[0].amount = 1000; s.token_out[1].amount = 1;
     s.n_token_out = 1; s.token_out[0].has_dest = false;
     c.n_token_out = 1; c.token_out[0].has_dest = false;
     CHECK_EQ(CHK(&s, &c), POLICY_OK);

@@ -393,6 +393,8 @@ static void add_program(solmsg_summary_t *s, const uint8_t *pid)
 
 static void add_lamports(solmsg_summary_t *s, uint64_t v) { s->lamports_out = u64_sat_add(s->lamports_out, v); }
 
+/* Where the owner's lamports go. Tokens are not counted here: each transfer is its own entry in token_out, with its
+ * own recipient on the display and in the claims. */
 static void set_dest(solmsg_summary_t *s, const solmsg_t *m, const solmsg_ix_t *ix, uint8_t pos)
 {
     const uint8_t *k;
@@ -434,6 +436,7 @@ static void add_token_out(solmsg_summary_t *s, const solmsg_t *m, const solmsg_i
             t->has_dest = true;
         }
     }
+    if (dest_pos >= 0 && !t->has_dest) s->multi_dest = true; /* a recipient we cannot name: the display would call it a burn */
     t->amount = amount;
     s->n_token_out++;
 }
@@ -514,13 +517,11 @@ static void analyze_token(const solmsg_t *m, const solmsg_ix_t *ix, const uint8_
     case 3: /* Transfer: [source, dest, authority, (signers)], u8 tag, u64 amount */
         if (ix->data_len >= 9 && ix->n_accounts >= 3 && (ix_key_from(m, ix, 2, owner) || ix_key_is(m, ix, 0, owner))) {
             add_token_out(s, m, ix, 0, -1, 1, rd_le64(ix->data + 1));
-            set_dest(s, m, ix, 1);
         }
         break;
     case 12: /* TransferChecked: [source, mint, dest, authority, (signers)], u8 tag, u64 amount, u8 decimals */
         if (ix->data_len >= 10 && ix->n_accounts >= 4 && (ix_key_from(m, ix, 3, owner) || ix_key_is(m, ix, 0, owner))) {
             add_token_out(s, m, ix, 0, 1, 2, rd_le64(ix->data + 1));
-            set_dest(s, m, ix, 2);
         }
         break;
     case 8: /* Burn: [account, mint, authority, (signers)], u8 tag, u64 amount */
@@ -552,7 +553,6 @@ static void analyze_token(const solmsg_t *m, const solmsg_ix_t *ix, const uint8_
         if (ix->data_len >= 2 && ix->data[1] == 1) {
             if (ix->data_len >= 19 && ix->n_accounts >= 4 && (ix_key_from(m, ix, 3, owner) || ix_key_is(m, ix, 0, owner))) {
                 add_token_out(s, m, ix, 0, 1, 2, rd_le64(ix->data + 2));
-                set_dest(s, m, ix, 2);
             }
         } else {
             s->dangerous |= SOLMSG_DANGER_UNKNOWN_IX; /* fee config / harvest / withdraw: not something the display can show */

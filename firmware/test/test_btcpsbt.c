@@ -226,12 +226,42 @@ static void test_analysis_refusals_and_flags(void)
         CHECK_EQ(btcpsbt_parse(p.b, p.n, &t), BTCPSBT_OK);
         CHECK_EQ(btcpsbt_analyze(&t, OWNER_PUB33), BTCPSBT_E_FOREIGN_INPUT);
     }
-    /* no derivation at all */
+    /* no derivation at all, the way a site builds it: the coin pays our script, so it is ours */
     std_fixture(in, out);
     in[0].pub = NULL;
     build_psbt(&p, 2, 0, in, 2, out, 2);
     CHECK_EQ(btcpsbt_parse(p.b, p.n, &t), BTCPSBT_OK);
+    CHECK_EQ(btcpsbt_analyze(&t, OWNER_PUB33), BTCPSBT_OK);
+    CHECK(t.in[0].is_owner); CHECK_MEM(t.in[0].pubkey, OWNER_PUB33, 33);
+    /* no derivation and somebody else's coin: not ours */
+    in[0].spk = DEST_SPK;
+    build_psbt(&p, 2, 0, in, 2, out, 2);
+    CHECK_EQ(btcpsbt_parse(p.b, p.n, &t), BTCPSBT_OK);
     CHECK_EQ(btcpsbt_analyze(&t, OWNER_PUB33), BTCPSBT_E_FOREIGN_INPUT);
+    /* OP_RETURN: without coins it is a memo, neither change nor a recipient; with coins it is never signed */
+    {
+        uint8_t memo[83] = {0x6a, 0x4c, 80}, longer[84] = {0x6a, 0x4c, 81}, not_return[43] = {0x51, 41};
+        memset(memo + 3, 'm', 80); memset(longer + 3, 'm', 81);
+        std_fixture(in, out);
+        out[1].spk = memo; out[1].spk_len = 83; out[1].amount = 0; out[1].pub = NULL;
+        out[0].amount = 99000;
+        build_psbt(&p, 2, 0, in, 2, out, 2);
+        CHECK_EQ(btcpsbt_parse(p.b, p.n, &t), BTCPSBT_OK);
+        CHECK_EQ(btcpsbt_analyze(&t, OWNER_PUB33), BTCPSBT_OK);
+        CHECK(t.out[1].is_memo); CHECK(!t.out[1].is_change);
+        CHECK_EQ(t.n_non_change, 1); CHECK_U64(t.sats_out, 99000); CHECK_MEM(t.dest_spk, DEST_SPK, 22);
+        out[1].amount = 1;
+        build_psbt(&p, 2, 0, in, 2, out, 2);
+        CHECK_EQ(btcpsbt_parse(p.b, p.n, &t), BTCPSBT_OK);
+        CHECK_EQ(btcpsbt_analyze(&t, OWNER_PUB33), BTCPSBT_E_AMOUNTS);
+        /* one byte over the 80-byte memo, and any other script over 42 bytes */
+        out[1].amount = 0; out[1].spk = longer; out[1].spk_len = 84;
+        build_psbt(&p, 2, 0, in, 2, out, 2);
+        CHECK_EQ(btcpsbt_parse(p.b, p.n, &t), BTCPSBT_E_FORMAT);
+        out[1].spk = not_return; out[1].spk_len = 43;
+        build_psbt(&p, 2, 0, in, 2, out, 2);
+        CHECK_EQ(btcpsbt_parse(p.b, p.n, &t), BTCPSBT_E_FORMAT);
+    }
     /* missing witness_utxo */
     std_fixture(in, out);
     in[1].no_utxo = true;

@@ -22,6 +22,7 @@
 #define BTCPSBT_MAX_INPUTS 8
 #define BTCPSBT_MAX_OUTPUTS 8
 #define BTCPSBT_MAX_SCRIPT 42        /* longest standard scriptPubKey: witness v0..16 with 40-byte program */
+#define BTCPSBT_MAX_OUT_SCRIPT 83    /* an output may also be a data carrier: OP_RETURN with an 80-byte memo */
 #define BTCPSBT_PARTIAL_SIG_MAX (1 + 1 + 1 + 33 + 1 + 73) /* keylen key(type+pubkey) vallen DER+sighash */
 #define BTCPSBT_MAX_OUT_BYTES (BTCPSBT_MAX_BYTES + BTCPSBT_MAX_INPUTS * BTCPSBT_PARTIAL_SIG_MAX)
 
@@ -46,7 +47,7 @@ typedef struct {
     bool has_witness_utxo;
     uint32_t sighash;      /* 0 = absent (ALL) */
     bool is_owner;
-    uint8_t pubkey[33];    /* from bip32_derivation */
+    uint8_t pubkey[33];    /* from bip32_derivation; the owner's key once the input is recognised as ours */
     bool has_derivation;
     uint32_t path[5];
     uint8_t path_len;
@@ -56,13 +57,14 @@ typedef struct {
 
 typedef struct {
     uint64_t amount;
-    uint8_t spk[BTCPSBT_MAX_SCRIPT];
+    uint8_t spk[BTCPSBT_MAX_OUT_SCRIPT]; /* over BTCPSBT_MAX_SCRIPT only for OP_RETURN */
     uint8_t spk_len;
     bool has_derivation;
     uint8_t pubkey[33];
     uint32_t path[5];
     uint8_t path_len;
     bool is_change;        /* pays our own receive script */
+    bool is_memo;          /* OP_RETURN carrying no coins: text for a third party, shown in full */
 } btcpsbt_output_t;
 
 typedef struct {
@@ -101,7 +103,8 @@ enum {
 };
 
 int btcpsbt_parse(const uint8_t *bytes, size_t len, btcpsbt_t *p);
-/* Classifies inputs and outputs against the owner's leaf pubkey (compressed) and account xpub. */
+/* Classifies inputs and outputs against the owner's leaf pubkey (compressed). An input is ours when the coin it
+ * spends pays our script; bip32_derivation is optional, but one that names another key or path is refused. */
 int btcpsbt_analyze(btcpsbt_t *p, const uint8_t owner_pub33[33]);
 /* BIP-143 digest for owner input `idx` with its sighash type. */
 bool btcpsbt_sighash(const btcpsbt_t *p, const uint8_t *bytes, uint8_t idx, uint8_t digest[32]);

@@ -8,6 +8,8 @@
 #include "sha256.h"
 #include "util.h"
 
+#define OP_RETURN 0x6a
+
 static const uint8_t MAGIC[5] = {0x70, 0x73, 0x62, 0x74, 0xff};
 
 /* ---- readers ---- */
@@ -64,7 +66,8 @@ static int parse_tx(const uint8_t *tx, size_t len, btcpsbt_t *p)
         if (!rd_u64(&r, &o->amount)) return BTCPSBT_E_FORMAT;
         if (o->amount > 2100000000000000ull) return BTCPSBT_E_AMOUNTS;
         if (!rd_varint(&r, &sl)) return BTCPSBT_E_FORMAT;
-        if (sl == 0 || sl > BTCPSBT_MAX_SCRIPT || r.off + sl > r.len) return BTCPSBT_E_FORMAT;
+        if (sl == 0 || sl > BTCPSBT_MAX_OUT_SCRIPT || r.off + sl > r.len) return BTCPSBT_E_FORMAT;
+        if (sl > BTCPSBT_MAX_SCRIPT && r.p[r.off] != OP_RETURN) return BTCPSBT_E_FORMAT;
         memcpy(o->spk, r.p + r.off, sl);
         o->spk_len = (uint8_t)sl;
         r.off += sl;
@@ -231,12 +234,16 @@ int btcpsbt_analyze(btcpsbt_t *p, const uint8_t owner_pub33[33])
     p->n_non_change = 0;
     for (i = 0; i < p->n_in; i++) {
         btcpsbt_input_t *in = &p->in[i];
-        in->is_owner = in->has_derivation && memcmp(in->pubkey, owner_pub33, 33) == 0 &&
-                       path_is(in->path, in->path_len, BIP32_PATH_BTC[0], BIP32_PATH_BTC[1], BIP32_PATH_BTC[2], 0) &&
-                       in->path[4] == 0;
-        if (!in->is_owner) return BTCPSBT_E_FOREIGN_INPUT;
+        if (in->has_derivation &&
+            !(memcmp(in->pubkey, owner_pub33, 33) == 0 &&
+              path_is(in->path, in->path_len, BIP32_PATH_BTC[0], BIP32_PATH_BTC[1], BIP32_PATH_BTC[2], 0) &&
+              in->path[4] == 0))
+            return BTCPSBT_E_FOREIGN_INPUT;
         if (!in->has_witness_utxo) return BTCPSBT_E_NO_UTXO;
+        /* the script commits to our key's hash, so this alone says whose coin it is; a dapp does not know our path */
         if (in->spk_len != 22 || memcmp(in->spk, owner_spk, 22) != 0) return BTCPSBT_E_FOREIGN_INPUT;
+        in->is_owner = true;
+        memcpy(in->pubkey, owner_pub33, 33); /* the partial signature is filed under it */
         if (in->sighash == 0) in->sighash = BTCPSBT_SIGHASH_ALL;
         switch (in->sighash & 0x7f) {
         case BTCPSBT_SIGHASH_ALL: break;
@@ -255,7 +262,10 @@ int btcpsbt_analyze(btcpsbt_t *p, const uint8_t owner_pub33[33])
     for (i = 0; i < p->n_out; i++) {
         btcpsbt_output_t *o = &p->out[i];
         o->is_change = o->spk_len == 22 && memcmp(o->spk, owner_spk, 22) == 0;
-        if (o->is_change) {
+        o->is_memo = o->spk[0] == OP_RETURN;
+        if (o->is_memo) {
+            if (o->amount != 0) return BTCPSBT_E_AMOUNTS; /* coins nobody could ever spend again */
+        } else if (o->is_change) {
             p->sats_change += o->amount;
         } else {
             p->sats_out += o->amount;
@@ -284,7 +294,7 @@ static void put_varint(uint8_t *b, size_t *o, uint64_t v)
 bool btcpsbt_sighash(const btcpsbt_t *p, const uint8_t *bytes, uint8_t idx, uint8_t digest[32])
 {
     sha256_ctx c;
-    uint8_t h_prevouts[32] = {0}, h_sequence[32] = {0}, h_outputs[32] = {0}, tmp[32], buf[8 + 1 + BTCPSBT_MAX_SCRIPT];
+    uint8_t h_prevouts[32] = {0}, h_sequence[32] = {0}, h_outputs[32] = {0}, tmp[32], buf[8 + 1 + BTCPSBT_MAX_OUT_SCRIPT];
     uint8_t pre[4 + 32 + 32 + 36 + 26 + 8 + 4 + 32 + 4 + 4];
     size_t o = 0;
     uint8_t i;
@@ -433,7 +443,7 @@ void btcpsbt_bip322_hashes(const uint8_t *msg, size_t len, const uint8_t pkh[20]
 void btcpsbt_bip322_digest(const uint8_t *msg, size_t len, const uint8_t pkh[20], uint8_t digest[32])
 {
     uint8_t mh[32], spend_txid[32], sign_txid[32];
-    btcpsbt_t p;
+    static btcpsbt_t p; /* over 2 KB: not on a 4 KB stack */
     btcpsbt_bip322_hashes(msg, len, pkh, mh, spend_txid, sign_txid);
     /* to_sign as a one-input, one-output P2WPKH spend of to_spend:0 with amount 0 */
     memset(&p, 0, sizeof p);

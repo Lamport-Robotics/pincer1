@@ -80,8 +80,9 @@ typedef struct {
     uint8_t n_programs;               /* deduplicated static program ids */
     bool programs_overflow;
     bool has_dest;
-    uint8_t dest[32];                 /* destination of the first lamport / token transfer */
-    bool multi_dest;                  /* lamports leave the owner towards more than one recipient: the display
+    uint8_t dest[32];                 /* destination of the first lamport transfer; a token's is in token_out */
+    bool multi_dest;                  /* lamports leave the owner towards more than one recipient, or anything leaves
+                                       * towards one that cannot be named: the display
                                          can only show one, so policy refuses the message */
     bool fee_payer_is_owner;
     /* What the fee payer (the owner) pays the leader: 5000 lamports per required signature plus the

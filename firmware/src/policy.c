@@ -27,17 +27,26 @@ static bool claimed_amount_for_mint(const policy_claims_t *c, const uint8_t mint
     return found;
 }
 
-/* A parsed transfer's recipient token account must appear in a claimed entry: for a known mint, in an entry
+/* What goes to a recipient token account must have been claimed for that account: for a known mint, in entries
  * of that mint; for a plain Token.transfer (mint unknown on the controller), in any entry. */
-static bool claims_cover_dest(const policy_claims_t *c, const solmsg_token_out_t *t)
+static bool claims_cover_dest(const solmsg_summary_t *p, const policy_claims_t *c, const solmsg_token_out_t *t)
 {
     uint8_t i;
+    uint64_t parsed = 0, claimed = 0;
+    bool found = false;
     for (i = 0; i < c->n_token_out; i++) {
-        if (!c->token_out[i].has_dest) continue;
+        if (!c->token_out[i].has_dest || memcmp(c->token_out[i].dest, t->dest, 32) != 0) continue;
         if (t->has_mint && memcmp(c->token_out[i].mint, t->mint, 32) != 0) continue;
-        if (memcmp(c->token_out[i].dest, t->dest, 32) == 0) return true;
+        claimed = sat_add(claimed, c->token_out[i].amount);
+        found = true;
     }
-    return false;
+    for (i = 0; i < p->n_token_out; i++) {
+        const solmsg_token_out_t *o = &p->token_out[i];
+        if (!o->has_dest || memcmp(o->dest, t->dest, 32) != 0 || o->has_mint != t->has_mint) continue;
+        if (t->has_mint && memcmp(o->mint, t->mint, 32) != 0) continue;
+        parsed = sat_add(parsed, o->amount);
+    }
+    return found && parsed <= claimed;
 }
 
 static policy_verdict_t check_tokens(const solmsg_summary_t *p, const policy_claims_t *c)
@@ -57,8 +66,8 @@ static policy_verdict_t check_tokens(const solmsg_summary_t *p, const policy_cla
             if (!claimed_amount_for_mint(c, t->mint, &claimed)) return POLICY_TOKEN;
             if (per_mint > claimed) return POLICY_TOKEN;
         }
-        /* every recipient token account must have been named (burns have no recipient) */
-        if (t->has_dest && !claims_cover_dest(c, t)) return POLICY_TOKEN;
+        /* every recipient token account must have been named, with its amount (burns have no recipient) */
+        if (t->has_dest && !claims_cover_dest(p, c, t)) return POLICY_TOKEN;
     }
     /* Plain Token.transfer carries no mint: the controller can only bound it by the claimed total.
      * (Minted + mint-less together may never exceed everything the daemon claimed.) */
@@ -153,7 +162,7 @@ policy_verdict_t policy_check_btc(const btcpsbt_t *p, const policy_btc_claims_t 
     /* 4. every non-change output must be the claimed destination */
     for (i = 0; i < p->n_out; i++) {
         const btcpsbt_output_t *o = &p->out[i];
-        if (o->is_change) continue;
+        if (o->is_change || o->is_memo) continue; /* a memo moves nothing and is on the display in full */
         if (!c->has_dest || o->spk_len != c->dest_spk_len || memcmp(o->spk, c->dest_spk, o->spk_len) != 0)
             eff |= BTCPSBT_DANGER_UNKNOWN_CHANGE;
     }

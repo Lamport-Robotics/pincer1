@@ -280,7 +280,12 @@ static void build_sol_tx(const tui_sign_t *r, tui_doc_t *doc, const char *head)
         snprintf(sh, sizeof sh, "token %s units", amt); /* <= 20 digits + text: fits one line */
         tui_add_wrap(doc, TUI_TEXT, sh);
         if (t->has_mint) { tui_short_b58(t->mint, sh, sizeof sh); tui_addf(doc, TUI_TEXT, " mint %s", sh); }
-        else tui_add(doc, TUI_TEXT, " mint unknown");
+        else {
+            /* a plain transfer does not say which token it moves; the account it leaves does, to whoever looks it up */
+            tui_add(doc, TUI_TEXT, " mint unknown");
+            tui_short_b58(t->source, sh, sizeof sh);
+            tui_addf(doc, TUI_TEXT, " from %s", sh);
+        }
         if (t->has_dest) { tui_short_b58(t->dest, sh, sizeof sh); tui_addf(doc, TUI_TEXT, " to %s", sh); }
         else tui_add(doc, TUI_TEXT, " burn");
     }
@@ -353,10 +358,37 @@ static void build_evm_tx(const tui_sign_t *r, tui_doc_t *doc)
     }
 }
 
+static void add_msg_text(tui_doc_t *doc, const uint8_t *msg, size_t len);
+
+/* An OP_RETURN output: a swap's instructions live here, so it is read out whole. Text when it is one push of
+ * printable bytes, hex otherwise. */
+static void add_memo(tui_doc_t *doc, const uint8_t *spk, size_t len)
+{
+    const uint8_t *d = spk + 1;
+    size_t n = len - 1, i;
+    bool text = false;
+    if (n >= 2 && d[0] <= 0x4b && d[0] == n - 1) { d += 1; n -= 1; text = true; }
+    else if (n >= 3 && d[0] == 0x4c && d[1] == n - 2) { d += 2; n -= 2; text = true; }
+    for (i = 0; i < n && text; i++) text = d[i] >= 0x20 && d[i] <= 0x7e;
+    if (text) {
+        tui_add(doc, TUI_TEXT, "memo:");
+        add_msg_text(doc, d, n);
+        return;
+    }
+    tui_add(doc, TUI_TEXT, "memo (hex):");
+    for (i = 0; i < len; i += 8) { /* from the opcode on: nothing of the script is left out */
+        char hx[17];
+        size_t j, o = 0;
+        for (j = i; j < len && j < i + 8; j++) o += (size_t)snprintf(hx + o, sizeof hx - o, "%02x", spk[j]);
+        tui_add(doc, TUI_TEXT, hx);
+    }
+}
+
 static void build_btc(const tui_sign_t *r, tui_doc_t *doc)
 {
     const btcpsbt_t *p = r->btc;
     char amt[32], sh[24];
+    uint8_t i;
     tui_add(doc, TUI_HEAD, p->sats_out ? "BITCOIN " DOT " SEND" : "BITCOIN " DOT " CONSOLIDATE");
     tui_fmt_units(p->sats_out, 8, amt, sizeof amt);
     add_amount(doc, amt, "BTC");
@@ -371,6 +403,8 @@ static void build_btc(const tui_sign_t *r, tui_doc_t *doc)
     if (r->btc_dangerous & BTCPSBT_DANGER_UNKNOWN_CHANGE) add_danger(doc, "UNKNOWN OUTPUT");
     if (r->btc_dangerous & BTCPSBT_DANGER_SIGHASH_NOT_ALL) add_danger(doc, "SIGHASH NOT ALL");
     if (p->n_non_change > 1) tui_addf(doc, TUI_TEXT, "%u outputs leave", (unsigned)p->n_non_change);
+    for (i = 0; i < p->n_out; i++)
+        if (p->out[i].is_memo) add_memo(doc, p->out[i].spk, p->out[i].spk_len);
 }
 
 /* Every character of a message, in order: 21 cells per row, a line break starts a new row, nothing is cut and
@@ -522,6 +556,20 @@ void tui_build_pin(const char *what, const char *detail, const char *detail2, ui
     for (i = 0; i < taps; i++) { dots[o++] = '*'; dots[o++] = ' '; }
     dots[o] = 0;
     page_add(pg, TUI_BIG, dots); /* one dot per tap; the gaps are never shown */
+}
+
+void tui_build_limits(const char *const *lines, uint8_t n, uint8_t taps, tui_page_t *pg)
+{
+    char dots[TUI_LINE_BYTES];
+    size_t i, o = 0;
+    memset(pg, 0, sizeof *pg);
+    page_add(pg, TUI_HEAD, "PIN " DOT " DAILY LIMITS");
+    for (i = 0; i < n; i++) page_add(pg, TUI_TEXT, lines[i]);
+    if (n < 3) page_add(pg, TUI_TEXT, "tap your rhythm"); /* with three limits the footer alone says it */
+    if (taps > 10) taps = 10;
+    for (i = 0; i < taps; i++) { dots[o++] = '*'; dots[o++] = ' '; }
+    dots[o] = 0;
+    page_add(pg, TUI_BIG, dots);
 }
 
 void tui_build_notice(const char *head, const char *line1, const char *line2, tui_page_t *pg)

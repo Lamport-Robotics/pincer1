@@ -118,6 +118,9 @@ typedef struct {
 void tui_build_idle(const tui_idle_t *st, tui_page_t *page);
 /* PIN entry: one dot per tap, never the rhythm. `what` = "UNLOCK" / "SET PIN" / "POLICY"; `detail` may be NULL. */
 void tui_build_pin(const char *what, const char *detail, const char *detail2, uint8_t taps, bool confirm, tui_page_t *page);
+/* The PIN screen of a limit change: one line per limit being set, all of them (at most three: SOL, BTC, EVM).
+ * What the owner approves with the rhythm is what is listed, so a limit must never be left off this page. */
+void tui_build_limits(const char *const *lines, uint8_t n, uint8_t taps, tui_page_t *page);
 /* Notices (denied reason, "SIGNED", "LOCKED", "ROUTER ADDED" ...). line2 may be NULL. */
 void tui_build_notice(const char *head, const char *line1, const char *line2, tui_page_t *page);
 /* Long-touch prompts (init, elevate, allowance, inheritance_clear). */
