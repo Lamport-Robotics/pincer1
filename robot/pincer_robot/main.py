@@ -142,6 +142,7 @@ class RobotApp:
         self.speaker: Speaker = make_speaker(cfg, mock=mock)
         self.mic: Microphone = make_microphone(cfg, mock=mock)
         self._mic_lock = threading.Lock()
+        self._mic_wanted = threading.Event()  # set: the listener leaves the microphone alone
         self._stt: SpeechToText | None = None
         self._encoder: SpeakerEncoder | None = None
         self._verifier: PassphraseVerifier | None = None
@@ -574,7 +575,6 @@ class RobotApp:
             self.shared.spoke_until = time.time()
 
     async def ask_passphrase(self) -> bool:
-        await self.say("Say the passphrase.")
         verifier = await asyncio.to_thread(self._ensure_verifier)
 
         def _record_and_check() -> Any:
@@ -582,7 +582,16 @@ class RobotApp:
                 audio = self.mic.record(self.cfg.passphrase_record_s)
             return verifier.check(audio, self.mic.sample_rate)
 
-        result = await asyncio.to_thread(_record_and_check)
+        # the listener gives the microphone up before the question is asked: its chunk would
+        # otherwise swallow an answer that comes right away
+        self._mic_wanted.set()
+        try:
+            while self._mic_lock.locked():
+                await asyncio.sleep(0.02)
+            await self.say("Say the passphrase.")
+            result = await asyncio.to_thread(_record_and_check)
+        finally:
+            self._mic_wanted.clear()
         self.on_transcript(result.transcript)
         with self.shared.lock:
             self.fusion.update_voice(result.ok, time.time())
@@ -860,7 +869,12 @@ class RobotApp:
         """Continuous listening for the duress word (and free passphrase utterances)."""
         verifier = self._ensure_verifier()
         while not self._stop.is_set():
+            if self._mic_wanted.is_set():
+                self._stop.wait(0.05)
+                continue
             with self._mic_lock:
+                if self._mic_wanted.is_set():
+                    continue
                 audio = self.mic.record(self.cfg.listen_chunk_s)
             # a chunk recorded while the robot spoke, or that started before it stopped, is the
             # robot's own voice: never a passphrase, never a duress word (a `say` carrying the
@@ -907,7 +921,7 @@ class RobotApp:
             network=network,
             room=room,
             room_known=room_known,
-            battery=(int(round(b.pct)), round(b.voltage, 2), b.charging),
+            battery=None if b is None else (int(round(b.pct)), round(b.voltage, 2), b.charging),
         )
 
     async def _fusion_loop(self) -> None:
